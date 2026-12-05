@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  EMPTY_TIME_PARTS,
+  FULL_DAY_PERIOD,
   HALF_HOUR_SLOTS,
-  TIMELINE_PERIODS,
   addDays,
   addThirtyMinutes,
   buildTimelineBlocks,
@@ -11,9 +12,14 @@ import {
   formatRangeLabel,
   formatTime12,
   formatTimeRange,
+  fromTimeParts,
   getUpcomingDays,
   normalizeNoon,
+  parseFlexibleTimeInput,
+  sanitizeHourSegment,
+  sanitizeMinuteSegment,
   sortDayTasks,
+  toTimeParts,
   validateTimeRange,
 } from '../src/utils/schedule.ts';
 
@@ -106,7 +112,7 @@ describe('7-day upcoming view & half-hour schedule utilities', () => {
     assert.deepEqual(sortDayTasks(updatedTasks, '2026-12-05').map((t) => t.id), ['b', 'a']);
   });
 
-  test('buildTimelineBlocks clips across 8-hour columns, defaults to 30m, and assigns overlap lanes', () => {
+  test('buildTimelineBlocks lays out a single 24-hour column, defaults to 30m, and assigns overlap lanes', () => {
     const tasks = [
       {
         id: 'cross',
@@ -130,18 +136,61 @@ describe('7-day upcoming view & half-hour schedule utilities', () => {
       },
     ];
 
-    const earlyBlocks = buildTimelineBlocks(tasks, TIMELINE_PERIODS[0]);
-    assert.equal(earlyBlocks.length, 1);
-    assert.equal(earlyBlocks[0].topMinutes, 450);
-    assert.equal(earlyBlocks[0].durationMinutes, 30);
+    const blocks = buildTimelineBlocks(tasks, FULL_DAY_PERIOD);
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0].topMinutes, 450);
+    assert.equal(blocks[0].durationMinutes, 60);
+    assert.equal(blocks[1].topMinutes, 480);
+    assert.equal(blocks[1].durationMinutes, 30);
+    assert.equal(blocks[0].laneCount, 2);
+    assert.equal(blocks[1].laneCount, 2);
+    assert.notEqual(blocks[0].laneIndex, blocks[1].laneIndex);
+  });
 
-    const dayBlocks = buildTimelineBlocks(tasks, TIMELINE_PERIODS[1]);
-    assert.equal(dayBlocks.length, 2);
-    assert.equal(dayBlocks[0].topMinutes, 0);
-    assert.equal(dayBlocks[0].durationMinutes, 30);
-    assert.equal(dayBlocks[0].laneCount, 2);
-    assert.equal(dayBlocks[1].laneCount, 2);
-    assert.notEqual(dayBlocks[0].laneIndex, dayBlocks[1].laneIndex);
+  test('parseFlexibleTimeInput parses 12h, 24h, and compact typed times', () => {
+    assert.equal(parseFlexibleTimeInput(''), '');
+    assert.equal(parseFlexibleTimeInput('   '), '');
+    assert.equal(parseFlexibleTimeInput('9:00 AM'), '09:00');
+    assert.equal(parseFlexibleTimeInput('9:30am'), '09:30');
+    assert.equal(parseFlexibleTimeInput('9pm'), '21:00');
+    assert.equal(parseFlexibleTimeInput('12:00 am'), '00:00');
+    assert.equal(parseFlexibleTimeInput('12:30 pm'), '12:30');
+    assert.equal(parseFlexibleTimeInput('14:30'), '14:30');
+    assert.equal(parseFlexibleTimeInput('930'), '09:30');
+    assert.equal(parseFlexibleTimeInput('930pm'), '21:30');
+    assert.equal(parseFlexibleTimeInput('9'), '09:00');
+    assert.equal(parseFlexibleTimeInput('13:00 pm'), null);
+    assert.equal(parseFlexibleTimeInput('9:75'), null);
+    assert.equal(parseFlexibleTimeInput('abc'), null);
+  });
+
+  test('segmented time helpers convert, constrain, and validate HH:MM AM/PM parts', () => {
+    assert.deepEqual(toTimeParts(''), EMPTY_TIME_PARTS);
+    assert.deepEqual(toTimeParts('00:00'), { hour: '12', minute: '00', meridiem: 'AM' });
+    assert.deepEqual(toTimeParts('14:30'), { hour: '2', minute: '30', meridiem: 'PM' });
+
+    assert.deepEqual(fromTimeParts(EMPTY_TIME_PARTS), { value: '', complete: true });
+    assert.deepEqual(fromTimeParts({ hour: '12', minute: '30', meridiem: 'PM' }), {
+      value: '12:30',
+      complete: true,
+    });
+    assert.deepEqual(fromTimeParts({ hour: '12', minute: '00', meridiem: 'AM' }), {
+      value: '00:00',
+      complete: true,
+    });
+    assert.equal(fromTimeParts({ hour: '9', minute: '30', meridiem: '' }).complete, false);
+
+    assert.deepEqual(sanitizeHourSegment('1'), { hour: '1', advance: false });
+    assert.deepEqual(sanitizeHourSegment('12'), { hour: '12', advance: true });
+    assert.deepEqual(sanitizeHourSegment('9'), { hour: '9', advance: true });
+    assert.deepEqual(sanitizeHourSegment('125'), { hour: '5', advance: true });
+    assert.deepEqual(sanitizeHourSegment('ab9'), { hour: '9', advance: true });
+
+    assert.deepEqual(sanitizeMinuteSegment('3'), { minute: '3', advance: false });
+    assert.deepEqual(sanitizeMinuteSegment('30'), { minute: '30', advance: true });
+    assert.deepEqual(sanitizeMinuteSegment('7'), { minute: '07', advance: true });
+    assert.deepEqual(sanitizeMinuteSegment('305'), { minute: '5', advance: false });
+    assert.deepEqual(sanitizeMinuteSegment('309'), { minute: '09', advance: true });
   });
 
   test('addDays handles month boundaries accurately', () => {

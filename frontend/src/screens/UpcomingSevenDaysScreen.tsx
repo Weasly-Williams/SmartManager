@@ -17,12 +17,13 @@ import {
   ListIcon,
 } from '../components/Icons';
 import { RoutineListView } from '../components/RoutineListView';
-import { TimeSlotPickerModal } from '../components/TimeSlotPickerModal';
+import { SegmentedTimeInput } from '../components/SegmentedTimeInput';
 import { TimelineView } from '../components/TimelineView';
 import { loadRoutines, saveRoutines } from '../storage/routineStorage';
 import { COLORS } from '../theme/colors';
 import type { RoutineTask, ViewMode } from '../types/routine';
 import {
+  EMPTY_TIME_PARTS,
   MAX_ROUTINES,
   MAX_TITLE_LENGTH,
   WEEK_LENGTH,
@@ -33,25 +34,20 @@ import {
   formatRangeLabel,
   formatSelectedDayHeading,
   formatTime12,
+  fromTimeParts,
   getUpcomingDays,
   normalizeNoon,
-  parseTimeMinutes,
   sameDay,
   sortDayTasks,
+  toTimeParts,
   validateTimeRange,
+  type TimeParts,
 } from '../utils/schedule';
-
-const apiUrl = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000').replace(
-  /\/$/,
-  ''
-);
 
 interface StatusFeedback {
   text: string;
   isError: boolean;
 }
-
-type ActiveTimeField = 'start' | 'end' | null;
 
 export function UpcomingSevenDaysScreen() {
   const [today] = useState<Date>(() => normalizeNoon(new Date()));
@@ -62,18 +58,15 @@ export function UpcomingSevenDaysScreen() {
   const [viewMode, setViewMode] = useState<ViewMode>('list');
 
   const [titleInput, setTitleInput] = useState('');
-  const [timeStart, setTimeStart] = useState('');
-  const [timeEnd, setTimeEnd] = useState('');
-  const [activeTimeField, setActiveTimeField] = useState<ActiveTimeField>(null);
+  const [timeStartParts, setTimeStartParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
+  const [timeEndParts, setTimeEndParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [feedback, setFeedback] = useState<StatusFeedback | null>({
     text: 'Loading tasks…',
     isError: false,
   });
 
-  const [apiStatus, setApiStatus] = useState<string | null>(null);
-  const [checkingApi, setCheckingApi] = useState(false);
-
   const titleInputRef = useRef<TextInput>(null);
+  const timeEndHourRef = useRef<TextInput>(null);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -124,27 +117,6 @@ export function UpcomingSevenDaysScreen() {
   );
   const isShowingTodayWindow = sameDay(weekStart, today) && sameDay(selectedDate, today);
 
-  async function handleCheckApi() {
-    setCheckingApi(true);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    try {
-      const apiRes = await fetch(`${apiUrl}/api/health`, { signal: controller.signal });
-      if (!apiRes.ok) throw new Error('API health failed');
-      const dbRes = await fetch(`${apiUrl}/api/health/db`, { signal: controller.signal });
-      setApiStatus(
-        dbRes.ok
-          ? 'API & MySQL connected'
-          : 'API online (MySQL unavailable)'
-      );
-    } catch {
-      setApiStatus(`API unreachable (${apiUrl})`);
-    } finally {
-      clearTimeout(timeout);
-      setCheckingApi(false);
-    }
-  }
-
   function handleAddTask() {
     if (!loaded) {
       setFeedback({ text: 'Wait for tasks to finish loading.', isError: true });
@@ -164,7 +136,25 @@ export function UpcomingSevenDaysScreen() {
       return;
     }
 
-    const timeValidationError = validateTimeRange(timeStart, timeEnd);
+    const startResult = fromTimeParts(timeStartParts);
+    if (!startResult.complete) {
+      setFeedback({
+        text: 'Finish entering the From time (hour 1–12, minute 00–59, AM/PM).',
+        isError: true,
+      });
+      return;
+    }
+
+    const endResult = fromTimeParts(timeEndParts);
+    if (!endResult.complete) {
+      setFeedback({
+        text: 'Finish entering the To time (hour 1–12, minute 00–59, AM/PM).',
+        isError: true,
+      });
+      return;
+    }
+
+    const timeValidationError = validateTimeRange(startResult.value, endResult.value);
     if (timeValidationError) {
       setFeedback({ text: timeValidationError, isError: true });
       return;
@@ -178,14 +168,14 @@ export function UpcomingSevenDaysScreen() {
       completed: false,
       createdAt: now.toISOString(),
       rank: now.getTime(),
-      timeStart,
-      timeEnd,
+      timeStart: startResult.value,
+      timeEnd: endResult.value,
     };
 
     persistNextRoutines((current) => [...current, newTask]);
     setTitleInput('');
-    setTimeStart('');
-    setTimeEnd('');
+    setTimeStartParts(EMPTY_TIME_PARTS);
+    setTimeEndParts(EMPTY_TIME_PARTS);
     setFeedback({ text: 'Task added.', isError: false });
   }
 
@@ -234,29 +224,29 @@ export function UpcomingSevenDaysScreen() {
     setSelectedDate(nextStart);
   }
 
-  function handleSelectTimeValue(value: string) {
-    if (activeTimeField === 'start') {
-      setTimeStart(value);
-      // Clear an end time that is no longer after the newly selected start time.
-      const startMin = parseTimeMinutes(value);
-      const endMin = parseTimeMinutes(timeEnd);
-      if (startMin === null || (endMin !== null && endMin <= startMin)) {
-        setTimeEnd('');
-      }
-    } else if (activeTimeField === 'end') {
-      setTimeEnd(value);
-    }
+  function handleClearTimes() {
+    setTimeStartParts(EMPTY_TIME_PARTS);
+    setTimeEndParts(EMPTY_TIME_PARTS);
   }
 
   function handlePrefillSlot(slotStart: string, slotEnd: string) {
-    setTimeStart(slotStart);
-    setTimeEnd(slotEnd);
+    setTimeStartParts(toTimeParts(slotStart));
+    setTimeEndParts(slotEnd ? toTimeParts(slotEnd) : EMPTY_TIME_PARTS);
     setFeedback({
       text: `Prefilled ${formatTime12(slotStart)}${slotEnd ? ` – ${formatTime12(slotEnd)}` : ''}. Enter a task title to add.`,
       isError: false,
     });
     titleInputRef.current?.focus();
   }
+
+  const hasAnyTimeInput = Boolean(
+    timeStartParts.hour ||
+      timeStartParts.minute ||
+      timeStartParts.meridiem ||
+      timeEndParts.hour ||
+      timeEndParts.minute ||
+      timeEndParts.meridiem
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -268,20 +258,6 @@ export function UpcomingSevenDaysScreen() {
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={styles.topMetaRow}>
-            <Text style={styles.brandLabel}>Smart Manager</Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={checkingApi}
-              style={({ pressed }) => [styles.apiPill, pressed && styles.pressed]}
-              onPress={handleCheckApi}
-            >
-              <Text style={styles.apiPillText}>
-                {checkingApi ? 'Checking API…' : apiStatus ?? 'Check API'}
-              </Text>
-            </Pressable>
-          </View>
-
           <View style={styles.calendarCard}>
             <View style={styles.toolbar}>
               <Pressable
@@ -421,30 +397,40 @@ export function UpcomingSevenDaysScreen() {
                   style={styles.titleInput}
                 />
 
-                <View style={styles.timeRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Select start time"
-                    style={({ pressed }) => [styles.timeField, pressed && styles.pressed]}
-                    onPress={() => setActiveTimeField('start')}
-                  >
-                    <Text style={styles.timeFieldLabel}>From</Text>
-                    <Text style={[styles.timeFieldValue, !timeStart && styles.timeFieldEmpty]}>
-                      {timeStart ? formatTime12(timeStart) : '30-min slot'}
-                    </Text>
-                  </Pressable>
+                <View style={styles.timeGroup}>
+                  <View style={styles.timeGroupHeader}>
+                    <Text style={styles.timeGroupLabel}>Time (Optional)</Text>
+                    {hasAnyTimeInput ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear entered times"
+                        onPress={handleClearTimes}
+                      >
+                        <Text style={styles.clearTimeText}>Clear</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
 
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Select end time"
-                    style={({ pressed }) => [styles.timeField, pressed && styles.pressed]}
-                    onPress={() => setActiveTimeField('end')}
-                  >
-                    <Text style={styles.timeFieldLabel}>To</Text>
-                    <Text style={[styles.timeFieldValue, !timeEnd && styles.timeFieldEmpty]}>
-                      {timeEnd ? formatTime12(timeEnd) : 'Optional'}
-                    </Text>
-                  </Pressable>
+                  <View style={styles.timeBar}>
+                    <SegmentedTimeInput
+                      label="From"
+                      parts={timeStartParts}
+                      onChange={setTimeStartParts}
+                      onSubmit={() => timeEndHourRef.current?.focus()}
+                      accessibilityPrefix="Start time"
+                    />
+
+                    <View style={styles.timeDivider} />
+
+                    <SegmentedTimeInput
+                      label="To"
+                      parts={timeEndParts}
+                      onChange={setTimeEndParts}
+                      hourRef={timeEndHourRef}
+                      onSubmit={handleAddTask}
+                      accessibilityPrefix="End time"
+                    />
+                  </View>
                 </View>
 
                 <Pressable
@@ -489,15 +475,6 @@ export function UpcomingSevenDaysScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-
-      <TimeSlotPickerModal
-        visible={activeTimeField !== null}
-        title={activeTimeField === 'end' ? 'Select End Time' : 'Select Start Time'}
-        selectedValue={activeTimeField === 'end' ? timeEnd : timeStart}
-        minMinutes={activeTimeField === 'end' ? parseTimeMinutes(timeStart) : null}
-        onSelect={handleSelectTimeValue}
-        onClose={() => setActiveTimeField(null)}
-      />
     </SafeAreaView>
   );
 }
@@ -512,37 +489,11 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 14,
-    paddingTop: 10,
+    paddingTop: 18,
     paddingBottom: 32,
     maxWidth: 960,
     width: '100%',
     alignSelf: 'center',
-  },
-  topMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-    paddingHorizontal: 4,
-  },
-  brandLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.muted,
-    letterSpacing: 0.4,
-  },
-  apiPill: {
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.white,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  apiPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: COLORS.statusText,
   },
   calendarCard: {
     backgroundColor: COLORS.surface,
@@ -725,36 +676,38 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     backgroundColor: COLORS.white,
   },
-  timeRow: {
-    flexDirection: 'row',
-    gap: 8,
+  timeGroup: {
+    gap: 5,
   },
-  timeField: {
-    flex: 1,
-    height: 38,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    backgroundColor: COLORS.white,
+  timeGroupHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    paddingHorizontal: 2,
   },
-  timeFieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
+  timeGroupLabel: {
+    fontSize: 11,
+    fontWeight: '700',
     color: COLORS.muted,
   },
-  timeFieldValue: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.ink,
+  clearTimeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.accent,
   },
-  timeFieldEmpty: {
-    color: COLORS.placeholder,
-    fontWeight: '500',
+  timeBar: {
+    height: 44,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 11,
+    backgroundColor: COLORS.white,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  timeDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: COLORS.line,
   },
   addBtn: {
     height: 44,

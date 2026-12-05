@@ -12,11 +12,12 @@ export const HALF_HOUR_MINUTES = 30;
 export const DEFAULT_TASK_DURATION_MINUTES = 30;
 export const MIN_TIMELINE_BLOCK_MINUTES = 20;
 
-export const TIMELINE_PERIODS: readonly TimelinePeriod[] = [
-  { id: 'early', label: '12 AM – 8 AM', startHour: 0, endHour: 8 },
-  { id: 'day', label: '8 AM – 4 PM', startHour: 8, endHour: 16 },
-  { id: 'evening', label: '4 PM – 12 AM', startHour: 16, endHour: 24 },
-];
+export const FULL_DAY_PERIOD: TimelinePeriod = {
+  id: 'full-day',
+  label: 'Daily Schedule',
+  startHour: 0,
+  endHour: 24,
+};
 
 /** Normalizes a Date to local noon so DST shifts do not alter calendar day math. */
 export function normalizeNoon(date: Date): Date {
@@ -109,6 +110,155 @@ export function parseTimeMinutes(time: string): number | null {
     return null;
   }
   return hours * 60 + minutes;
+}
+
+/**
+ * Parses a user-typed time string (e.g. "9:00 AM", "9am", "9:30pm", "14:30", "930")
+ * into normalized 24-hour "HH:MM". Returns "" when blank, or null if invalid.
+ */
+export function parseFlexibleTimeInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const colonMatch = /^(\d{1,2})(?::(\d{2}))?\s*(am?|pm?)?$/i.exec(trimmed);
+  const compactMatch = !colonMatch
+    ? /^(\d{3,4})\s*(am?|pm?)?$/i.exec(trimmed)
+    : null;
+
+  let hours: number;
+  let minutes: number;
+  let meridiem: string | undefined;
+
+  if (colonMatch) {
+    hours = Number(colonMatch[1]);
+    minutes = colonMatch[2] ? Number(colonMatch[2]) : 0;
+    meridiem = colonMatch[3]?.toLowerCase();
+  } else if (compactMatch) {
+    const digits = compactMatch[1];
+    const splitAt = digits.length === 3 ? 1 : 2;
+    hours = Number(digits.slice(0, splitAt));
+    minutes = Number(digits.slice(splitAt));
+    meridiem = compactMatch[2]?.toLowerCase();
+  } else {
+    return null;
+  }
+
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
+    return null;
+  }
+
+  if (meridiem) {
+    if (hours < 1 || hours > 12) return null;
+    const isPm = meridiem.startsWith('p');
+    if (hours === 12) {
+      hours = isPm ? 12 : 0;
+    } else if (isPm) {
+      hours += 12;
+    }
+  } else if (hours < 0 || hours > 23) {
+    return null;
+  }
+
+  return formatMinutes24(hours * 60 + minutes);
+}
+
+export interface TimeParts {
+  hour: string;
+  minute: string;
+  meridiem: 'AM' | 'PM' | '';
+}
+
+export const EMPTY_TIME_PARTS: TimeParts = { hour: '', minute: '', meridiem: '' };
+
+export function toTimeParts(time24: string): TimeParts {
+  const totalMinutes = parseTimeMinutes(time24);
+  if (totalMinutes === null) return EMPTY_TIME_PARTS;
+  const h24 = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  const meridiem: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return {
+    hour: String(h12),
+    minute: String(m).padStart(2, '0'),
+    meridiem,
+  };
+}
+
+export function fromTimeParts(parts: TimeParts): { value: string; complete: boolean } {
+  const hasAny = Boolean(parts.hour || parts.minute || parts.meridiem);
+  if (!hasAny) return { value: '', complete: true };
+
+  const h12 = Number(parts.hour);
+  const m = parts.minute === '' ? 0 : Number(parts.minute);
+  if (
+    !parts.hour ||
+    !Number.isInteger(h12) ||
+    h12 < 1 ||
+    h12 > 12 ||
+    !Number.isInteger(m) ||
+    m < 0 ||
+    m > 59 ||
+    !parts.meridiem
+  ) {
+    return { value: '', complete: false };
+  }
+
+  const h24 =
+    parts.meridiem === 'AM'
+      ? h12 === 12
+        ? 0
+        : h12
+      : h12 === 12
+        ? 12
+        : h12 + 12;
+  return { value: formatMinutes24(h24 * 60 + m), complete: true };
+}
+
+export function sanitizeHourSegment(raw: string): { hour: string; advance: boolean } {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return { hour: '', advance: false };
+
+  if (digits.length === 1) {
+    if (digits === '0') return { hour: '0', advance: false };
+    return { hour: digits, advance: Number(digits) >= 2 };
+  }
+
+  if (digits.length === 2) {
+    const val = Number(digits);
+    if (val >= 1 && val <= 12) {
+      return { hour: String(val), advance: true };
+    }
+    if (val === 0) return { hour: '0', advance: false };
+  }
+
+  const last = digits.slice(-1);
+  if (last === '0') return { hour: '0', advance: false };
+  return { hour: last, advance: Number(last) >= 2 };
+}
+
+export function sanitizeMinuteSegment(raw: string): { minute: string; advance: boolean } {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return { minute: '', advance: false };
+
+  if (digits.length === 1) {
+    if (Number(digits) > 5) {
+      return { minute: `0${digits}`, advance: true };
+    }
+    return { minute: digits, advance: false };
+  }
+
+  if (digits.length === 2) {
+    const val = Number(digits);
+    if (val <= 59) {
+      return { minute: digits, advance: true };
+    }
+  }
+
+  const last = digits.slice(-1);
+  if (Number(last) > 5) {
+    return { minute: `0${last}`, advance: true };
+  }
+  return { minute: last, advance: false };
 }
 
 export function formatMinutes24(totalMinutes: number): string {
@@ -245,10 +395,10 @@ interface RawInterval {
   laneIndex: number;
 }
 
-/** Builds positioned blocks for one 8-hour column, assigning side-by-side lanes for overlaps. */
+/** Builds positioned blocks for a timeline period, assigning side-by-side lanes for overlaps. */
 export function buildTimelineBlocks(
   dayTasks: readonly RoutineTask[],
-  period: TimelinePeriod
+  period: TimelinePeriod = FULL_DAY_PERIOD
 ): TimelineBlock[] {
   const periodStart = period.startHour * 60;
   const periodEnd = period.endHour * 60;
