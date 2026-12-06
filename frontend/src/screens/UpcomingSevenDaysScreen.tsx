@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  AppState,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,10 +14,16 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   CalendarIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   ListIcon,
+  PlusIcon,
 } from '../components/Icons';
+import { AssistantChat } from '../components/AssistantChat';
+import { LeftoverTasksModal } from '../components/LeftoverTasksModal';
+import { loadLeftoverReview, saveLeftoverReview } from '../storage/carryoverStorage';
+import { getCarryoverOrder } from '../utils/carryoverOrder';
+import { planCarryover, yesterdayLeftovers } from '../utils/carryover';
+import { prepareAssistantChanges, undoAssistantChanges, type AssistantUndo, type Proposal } from '../utils/assistantChanges';
+import { loadCalendarPreferences } from '../storage/calendarPreferences';
 import { RoutineListView } from '../components/RoutineListView';
 import { SegmentedTimeInput } from '../components/SegmentedTimeInput';
 import { TimelineView } from '../components/TimelineView';
@@ -31,9 +39,7 @@ import {
   computeReorderedRanks,
   dateKey,
   formatDatePart,
-  formatRangeLabel,
   formatSelectedDayHeading,
-  formatTime12,
   fromTimeParts,
   getUpcomingDays,
   normalizeNoon,
@@ -50,14 +56,23 @@ interface StatusFeedback {
 }
 
 export function UpcomingSevenDaysScreen() {
-  const [today] = useState<Date>(() => normalizeNoon(new Date()));
-  const [weekStart, setWeekStart] = useState<Date>(() => normalizeNoon(new Date()));
-  const [selectedDate, setSelectedDate] = useState<Date>(() => normalizeNoon(new Date()));
+  const [today, setToday] = useState<Date>(() => normalizeNoon(new Date()));
+  const [requestedDate, setSelectedDate] = useState<Date>(() => normalizeNoon(new Date()));
+  const [reviewedDay, setReviewedDay] = useState<string | null>();
+  const [leftoverSelection, setLeftoverSelection] = useState<Set<string>>(() => new Set());
+  const [leftoverBusy, setLeftoverBusy] = useState(false);
+  const [leftoverError, setLeftoverError] = useState<string | null>(null);
+  const rolloverLock = useRef(false);
   const [routines, setRoutines] = useState<RoutineTask[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>('calendar');
+  const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [titleInput, setTitleInput] = useState('');
+  const [priority, setPriority] = useState<RoutineTask['priority']>();
+  const [hasOpenedAssistant, setHasOpenedAssistant] = useState(false);
+  const [hasTime, setHasTime] = useState(false);
   const [timeStartParts, setTimeStartParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [timeEndParts, setTimeEndParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [feedback, setFeedback] = useState<StatusFeedback | null>({
@@ -65,9 +80,11 @@ export function UpcomingSevenDaysScreen() {
     isError: false,
   });
 
-  const titleInputRef = useRef<TextInput>(null);
-  const timeEndHourRef = useRef<TextInput>(null);
+  const titleInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const timeEndHourRef = useRef<ComponentRef<typeof TextInput>>(null);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const routinesRef = useRef<RoutineTask[]>([]);
+  const [lastAssistantUndo, setLastAssistantUndo] = useState<AssistantUndo | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,6 +92,7 @@ export function UpcomingSevenDaysScreen() {
     loadRoutines()
       .then((items) => {
         if (cancelled) return;
+        routinesRef.current = items;
         setRoutines(items);
         setLoaded(true);
         setFeedback(null);
@@ -93,70 +111,151 @@ export function UpcomingSevenDaysScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function refreshDay() {
+      clearTimeout(timer);
+      const now = new Date();
+      const localToday = normalizeNoon(now);
+      setToday((previous) => sameDay(previous, localToday) ? previous : localToday);
+      const midnight = addDays(localToday, 1);
+      midnight.setHours(0, 0, 0, 0);
+      timer = setTimeout(refreshDay, Math.max(1, midnight.getTime() - now.getTime() + 50));
+    }
+    let active = true;
+    void loadLeftoverReview().catch(() => null).then((day) => { if (active) setReviewedDay(day); });
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') refreshDay(); });
+    refreshDay();
+    return () => {
+      active = false;
+      subscription.remove();
+      clearTimeout(timer);
+    };
+  }, []);
+
   function persistNextRoutines(updater: (current: RoutineTask[]) => RoutineTask[]) {
-    setRoutines((prev) => {
-      const next = updater(prev);
-      writeQueueRef.current = writeQueueRef.current
-        .then(() => saveRoutines(next))
-        .catch(() => {
-          setFeedback({
-            text: 'Could not save changes locally.',
-            isError: true,
-          });
-        });
-      return next;
+    const next = updater(routinesRef.current);
+    routinesRef.current = next;
+    setRoutines(next);
+    const save = writeQueueRef.current.then(() => saveRoutines(next));
+    writeQueueRef.current = save.catch(() => {
+      setFeedback({ text: 'Could not save changes locally.', isError: true });
+    });
+    return save;
+  }
+
+  const upcomingDays = useMemo(() => getUpcomingDays(today, WEEK_LENGTH), [today]);
+  const selectedDate = upcomingDays.find((day) => sameDay(day, requestedDate)) ?? today;
+  const selectedKey = dateKey(selectedDate);
+  const todayKey = dateKey(today);
+  const leftovers = useMemo(() => yesterdayLeftovers(routines, today), [routines, today]);
+  const showLeftovers = loaded && reviewedDay !== undefined && reviewedDay !== todayKey && leftovers.length > 0 && !isAddTaskOpen;
+  const activeRoutines = useMemo(() => routines.filter((t) => !t.archived), [routines]);
+  const dayTasks = useMemo(() => sortDayTasks(activeRoutines, selectedKey), [activeRoutines, selectedKey]);
+  const archivedDay = routines.filter((t) => t.archived && t.date === selectedKey);
+  const assistantStart = todayKey;
+  const assistantEnd = dateKey(upcomingDays[upcomingDays.length - 1]);
+
+  async function saveAssistantTasks(before: RoutineTask[], next: RoutineTask[]) {
+    try { await persistNextRoutines(() => next); }
+    catch {
+      if (routinesRef.current === next) { routinesRef.current = before; setRoutines(before); }
+      throw new Error('Could not save the changes locally.');
+    }
+  }
+
+  function finishLeftoverReview() {
+    setReviewedDay(todayKey);
+    setLeftoverSelection(new Set());
+    setLeftoverError(null);
+    void saveLeftoverReview(todayKey).catch(() => {
+      setFeedback({ text: 'Could not save today’s leftover review preference.', isError: true });
     });
   }
 
-  const upcomingDays = useMemo(() => getUpcomingDays(weekStart, WEEK_LENGTH), [weekStart]);
-  const selectedKey = dateKey(selectedDate);
-  const dayTasks = useMemo(() => sortDayTasks(routines, selectedKey), [routines, selectedKey]);
-  const completedCount = useMemo(
-    () => dayTasks.filter((task) => task.completed).length,
-    [dayTasks]
-  );
-  const isShowingTodayWindow = sameDay(weekStart, today) && sameDay(selectedDate, today);
+  async function moveLeftovers() {
+    if (rolloverLock.current) return;
+    const picked = leftovers.filter((task) => leftoverSelection.has(task.id));
+    if (!picked.length) return;
+    rolloverLock.current = true;
+    setLeftoverBusy(true);
+    setLeftoverError(null);
+    try {
+      const [{ sleep }, preferredOrder] = await Promise.all([
+        loadCalendarPreferences(),
+        getCarryoverOrder(picked.filter((task) => task.timeStart)),
+      ]);
+      const now = new Date();
+      if (dateKey(now) !== todayKey) {
+        setToday(normalizeNoon(now));
+        setLeftoverSelection(new Set());
+        throw new Error('The date changed. Review the new day’s leftovers before moving them.');
+      }
+      const before = routinesRef.current;
+      const { next, moved, noSlot } = planCarryover(before, picked.map((task) => task.id), now, sleep, preferredOrder);
+      if (!moved) throw new Error('The selected tasks are no longer available to move.');
+      await saveAssistantTasks(before, next);
+      finishLeftoverReview();
+      setSelectedDate(today);
+      if (viewMode === 'assistant') setViewMode('calendar');
+      const summary = 'Moved ' + moved + (moved === 1 ? ' task' : ' tasks') + ' to today.';
+      setFeedback({ text: summary + (noSlot ? ' No open time for ' + noSlot + (noSlot === 1 ? ' task; it was added' : ' tasks; they were added') + ' without a time.' : ''), isError: false });
+    } catch (error) {
+      setLeftoverError(error instanceof Error ? error.message : 'Could not move the selected tasks.');
+    } finally {
+      rolloverLock.current = false;
+      setLeftoverBusy(false);
+    }
+  }
+
+  async function applyAssistantProposal(proposal: Proposal) {
+    const { sleep } = await loadCalendarPreferences();
+    const before = routinesRef.current;
+    const { next, undo } = prepareAssistantChanges(before, proposal, {
+      firstDay: assistantStart, lastDay: assistantEnd, bedtime: sleep.bedtime, wakeTime: sleep.wakeTime,
+    });
+    await saveAssistantTasks(before, next);
+    setLastAssistantUndo(undo);
+  }
+
+  async function handleUndoAssistant() {
+    if (!lastAssistantUndo) return;
+    const before = routinesRef.current;
+    await saveAssistantTasks(before, undoAssistantChanges(before, lastAssistantUndo));
+    setLastAssistantUndo(null);
+  }
 
   function handleAddTask() {
     if (!loaded) {
-      setFeedback({ text: 'Wait for tasks to finish loading.', isError: true });
+      setFormError('Wait for tasks to finish loading.');
       return;
     }
     if (routines.length >= MAX_ROUTINES) {
-      setFeedback({
-        text: `The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`,
-        isError: true,
-      });
+      setFormError(`The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`);
       return;
     }
 
     const trimmedTitle = titleInput.trim();
     if (!trimmedTitle) {
-      setFeedback({ text: 'Enter a task title first.', isError: true });
+      setFormError('Enter a task title first.');
       return;
     }
 
-    const startResult = fromTimeParts(timeStartParts);
+    const startResult = fromTimeParts(hasTime ? timeStartParts : EMPTY_TIME_PARTS);
     if (!startResult.complete) {
-      setFeedback({
-        text: 'Finish entering the From time (hour 1–12, minute 00–59, AM/PM).',
-        isError: true,
-      });
+      setFormError('Finish entering the From time (hour 1–12, minute 00–59, AM/PM).');
       return;
     }
 
-    const endResult = fromTimeParts(timeEndParts);
+    const endResult = fromTimeParts(hasTime ? timeEndParts : EMPTY_TIME_PARTS);
     if (!endResult.complete) {
-      setFeedback({
-        text: 'Finish entering the To time (hour 1–12, minute 00–59, AM/PM).',
-        isError: true,
-      });
+      setFormError('Finish entering the To time (hour 1–12, minute 00–59, AM/PM).');
       return;
     }
 
     const timeValidationError = validateTimeRange(startResult.value, endResult.value);
     if (timeValidationError) {
-      setFeedback({ text: timeValidationError, isError: true });
+      setFormError(timeValidationError);
       return;
     }
 
@@ -168,14 +267,13 @@ export function UpcomingSevenDaysScreen() {
       completed: false,
       createdAt: now.toISOString(),
       rank: now.getTime(),
+      priority,
       timeStart: startResult.value,
       timeEnd: endResult.value,
     };
 
     persistNextRoutines((current) => [...current, newTask]);
-    setTitleInput('');
-    setTimeStartParts(EMPTY_TIME_PARTS);
-    setTimeEndParts(EMPTY_TIME_PARTS);
+    closeAddTask();
     setFeedback({ text: 'Task added.', isError: false });
   }
 
@@ -185,12 +283,12 @@ export function UpcomingSevenDaysScreen() {
         task.id === id ? { ...task, completed: !task.completed } : task
       )
     );
-    setFeedback({ text: 'Task updated.', isError: false });
+    setFeedback((current) => current?.isError ? current : null);
   }
 
-  function handleEditTitle(id: string, nextTitle: string) {
+  function handleEditTask(id: string, nextTitle: string, nextPriority: RoutineTask['priority']) {
     persistNextRoutines((current) =>
-      current.map((task) => (task.id === id ? { ...task, title: nextTitle } : task))
+      current.map((task) => (task.id === id ? { ...task, title: nextTitle, priority: nextPriority } : task))
     );
     setFeedback({ text: 'Task saved.', isError: false });
   }
@@ -213,40 +311,26 @@ export function UpcomingSevenDaysScreen() {
     setFeedback({ text: 'Task deleted.', isError: false });
   }
 
-  function handleJumpToToday() {
-    setWeekStart(today);
-    setSelectedDate(today);
-  }
-
-  function handleShiftWeek(deltaDays: number) {
-    const nextStart = addDays(weekStart, deltaDays);
-    setWeekStart(nextStart);
-    setSelectedDate(nextStart);
-  }
-
   function handleClearTimes() {
     setTimeStartParts(EMPTY_TIME_PARTS);
     setTimeEndParts(EMPTY_TIME_PARTS);
   }
 
-  function handlePrefillSlot(slotStart: string, slotEnd: string) {
-    setTimeStartParts(toTimeParts(slotStart));
-    setTimeEndParts(slotEnd ? toTimeParts(slotEnd) : EMPTY_TIME_PARTS);
-    setFeedback({
-      text: `Prefilled ${formatTime12(slotStart)}${slotEnd ? ` – ${formatTime12(slotEnd)}` : ''}. Enter a task title to add.`,
-      isError: false,
-    });
-    titleInputRef.current?.focus();
+  function closeAddTask() {
+    setIsAddTaskOpen(false);
+    setTitleInput('');
+    setPriority(undefined);
+    handleClearTimes();
+    setHasTime(false);
+    setFormError(null);
   }
 
-  const hasAnyTimeInput = Boolean(
-    timeStartParts.hour ||
-      timeStartParts.minute ||
-      timeStartParts.meridiem ||
-      timeEndParts.hour ||
-      timeEndParts.minute ||
-      timeEndParts.meridiem
-  );
+  function handlePrefillSlot(slotStart: string, slotEnd: string) {
+    setHasTime(true);
+    setTimeStartParts(toTimeParts(slotStart));
+    setTimeEndParts(slotEnd ? toTimeParts(slotEnd) : EMPTY_TIME_PARTS);
+    setIsAddTaskOpen(true);
+  }
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -254,138 +338,183 @@ export function UpcomingSevenDaysScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.calendarCard}>
-            <View style={styles.toolbar}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Previous seven days"
-                style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-                onPress={() => handleShiftWeek(-WEEK_LENGTH)}
-              >
-                <ChevronLeftIcon />
-              </Pressable>
+        {viewMode !== 'assistant' && <View style={styles.calendarCard}>
+          <View style={styles.daysGrid}>
+            {upcomingDays.map((day) => {
+              const key = dateKey(day);
+              const dayItems = activeRoutines.filter((item) => item.date === key);
+              const doneCount = dayItems.filter((item) => item.completed).length;
+              const allDone = dayItems.length > 0 && doneCount === dayItems.length;
+              const isSelected = sameDay(day, selectedDate);
+              const isToday = sameDay(day, today);
+              const weekday = formatDatePart(day, { weekday: 'short' });
 
-              <Text style={styles.rangeLabel}>{formatRangeLabel(weekStart)}</Text>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Next seven days"
-                style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-                onPress={() => handleShiftWeek(WEEK_LENGTH)}
-              >
-                <ChevronRightIcon />
-              </Pressable>
-            </View>
-
-            <View style={styles.todayRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Jump to today"
-                disabled={isShowingTodayWindow}
-                style={({ pressed }) => [
-                  styles.todayBtn,
-                  isShowingTodayWindow && styles.todayBtnActive,
-                  pressed && !isShowingTodayWindow && styles.pressed,
-                ]}
-                onPress={handleJumpToToday}
-              >
-                <Text
-                  style={[
-                    styles.todayBtnText,
-                    isShowingTodayWindow && styles.todayBtnTextActive,
-                  ]}
-                >
-                  Today
-                </Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.daysGrid}>
-              {upcomingDays.map((day) => {
-                const key = dateKey(day);
-                const dayItems = routines.filter((item) => item.date === key);
-                const doneCount = dayItems.filter((item) => item.completed).length;
-                const isSelected = sameDay(day, selectedDate);
-                const isToday = sameDay(day, today);
-                const weekday = formatDatePart(day, { weekday: 'short' });
-
-                return (
-                  <Pressable
-                    key={key}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={`${formatDatePart(day, {
-                      weekday: 'long',
-                      month: 'long',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}, ${doneCount} of ${dayItems.length} tasks complete${isToday ? ', today' : ''}`}
-                    style={({ pressed }) => [
-                      styles.dayCard,
-                      isSelected && styles.dayCardSelected,
-                      !isSelected && isToday && styles.dayCardTodayOutline,
-                      pressed && styles.pressed,
-                    ]}
-                    onPress={() => setSelectedDate(day)}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.weekday, isSelected && styles.selectedTextSoft]}
-                    >
-                      {weekday}
-                    </Text>
-                    <Text style={[styles.dateNumber, isSelected && styles.selectedText]}>
-                      {day.getDate()}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.dayBottom, isSelected && styles.selectedTextSoft]}
-                    >
-                      {doneCount}/{dayItems.length}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.detailsCard}>
-              <View style={styles.detailsHead}>
-                <View style={styles.detailsHeadText}>
-                  <Text style={styles.detailsKicker}>
-                    {sameDay(selectedDate, today) ? 'Today' : 'Selected Day'}
-                  </Text>
-                  <Text style={styles.detailsTitle}>
-                    {formatSelectedDayHeading(selectedDate)}
-                  </Text>
-                  <Text style={styles.countText}>
-                    {completedCount}/{dayTasks.length} completed
-                  </Text>
-                </View>
-
+              return (
                 <Pressable
+                  key={key}
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    viewMode === 'list' ? 'Switch to calendar view' : 'Switch to list view'
-                  }
-                  style={({ pressed }) => [styles.viewToggle, pressed && styles.pressed]}
-                  onPress={() =>
-                    setViewMode((prev) => (prev === 'list' ? 'calendar' : 'list'))
-                  }
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`${formatDatePart(day, {
+                    weekday: 'long',
+                    month: 'long',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}, ${doneCount} of ${dayItems.length} tasks complete${isToday ? ', today' : ''}`}
+                  style={({ pressed }) => [
+                    styles.dayCard,
+                    isSelected && styles.dayCardSelected,
+                    !isSelected && isToday && styles.dayCardTodayOutline,
+                    allDone && styles.dayCardComplete,
+                    allDone && isSelected && styles.dayCardCompleteSelected,
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={() => setSelectedDate(day)}
                 >
-                  {viewMode === 'list' ? <CalendarIcon /> : <ListIcon />}
-                  <Text style={styles.viewToggleText}>
-                    {viewMode === 'list' ? 'Calendar' : 'List'}
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.weekday, allDone && styles.completeText, isSelected && styles.selectedTextSoft]}
+                  >
+                    {weekday}
+                  </Text>
+                  <Text style={[styles.dateNumber, allDone && styles.completeText, isSelected && styles.selectedText]}>
+                    {day.getDate()}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.dayBottom, allDone && styles.completeText, isSelected && styles.selectedTextSoft]}
+                  >
+                    {dayItems.length ? doneCount + '/' + dayItems.length : ''}
                   </Text>
                 </Pressable>
-              </View>
+              );
+            })}
+          </View>
 
+          <View style={styles.detailsCard}>
+            {viewMode === 'list' ? (
+              <View style={styles.listControls}>
+                {viewMode === 'list' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="New task"
+                    accessibilityState={{ disabled: !loaded, expanded: isAddTaskOpen }}
+                    disabled={!loaded}
+                    onPress={() => setIsAddTaskOpen(true)}
+                    style={({ pressed }) => [
+                      styles.plusBtn,
+                      !loaded && styles.addBtnDisabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <PlusIcon />
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {feedback ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.statusText, feedback.isError && styles.statusError]}
+              >
+                {feedback.text}
+              </Text>
+            ) : null}
+
+            {viewMode === 'list' ? (
+              <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.listContent}>
+                <RoutineListView
+                  tasks={dayTasks}
+                  onToggle={handleToggleTask}
+                  onEditTask={handleEditTask}
+                  onMove={handleMoveTask}
+                  onDelete={handleDeleteTask}
+                />
+                {archivedDay.map((task) => (
+                  <Pressable key={task.id} accessibilityRole="button" style={styles.restoreButton}
+                    onPress={() => void persistNextRoutines((current) => current.map((t) => t.id === task.id ? { ...t, archived: false } : t))}>
+                    <Text style={styles.countText}>Restore archived task: {task.title}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            ) : (
+              <TimelineView
+                dayKey={selectedKey}
+                tasks={dayTasks}
+                onToggleTask={handleToggleTask}
+                onSelectHalfHourSlot={handlePrefillSlot}
+              />
+            )}
+          </View>
+        </View>}
+        {hasOpenedAssistant && (
+          <View style={[styles.flex, viewMode !== 'assistant' && styles.hidden]}>
+            <AssistantChat tasks={activeRoutines} firstDay={assistantStart} lastDay={assistantEnd} onApply={applyAssistantProposal} onUndo={lastAssistantUndo ? handleUndoAssistant : undefined} />
+          </View>
+        )}
+        <View style={styles.bottomNav}>
+          {([['list', 'List'], ['calendar', 'Calendar'], ['assistant', 'Assistant']] as const).map(([mode, label]) => (
+            <Pressable
+              key={mode}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: viewMode === mode }}
+              onPress={() => { if (mode === 'assistant') setHasOpenedAssistant(true); setViewMode(mode); }}
+              style={({ pressed }) => [styles.navTab, viewMode === mode && styles.navTabSelected, pressed && styles.pressed]}
+            >
+              {mode === 'list' && <ListIcon />}
+              {mode === 'calendar' && <CalendarIcon />}
+              <Text style={[styles.navLabel, viewMode === mode && styles.navLabelSelected]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </KeyboardAvoidingView>
+
+      <LeftoverTasksModal tasks={leftovers} visible={showLeftovers} selected={leftoverSelection}
+        busy={leftoverBusy} error={leftoverError}
+        onToggle={(id) => setLeftoverSelection((current) => {
+          const next = new Set(current);
+          if (next.has(id)) next.delete(id); else next.add(id);
+          return next;
+        })}
+        onKeep={() => { if (!rolloverLock.current) finishLeftoverReview(); }}
+        onMove={() => void moveLeftovers()} />
+
+      <Modal
+        animationType="fade"
+        transparent
+        visible={isAddTaskOpen}
+        onRequestClose={closeAddTask}
+        onShow={() => titleInputRef.current?.focus()}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={closeAddTask}
+            accessible={false}
+            focusable={false}
+          />
+          <View style={styles.modalCard} accessibilityViewIsModal onAccessibilityEscape={closeAddTask}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <View style={styles.detailsHeadText}>
+                  <Text accessibilityRole="header" style={styles.detailsTitle}>Add task</Text>
+                  <Text style={styles.countText}>{formatSelectedDayHeading(selectedDate)}</Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={closeAddTask}
+                  style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.viewToggleText}>Cancel</Text>
+                </Pressable>
+              </View>
               <View style={styles.form}>
                 <TextInput
                   ref={titleInputRef}
+                  autoFocus={Platform.OS === 'web'}
                   value={titleInput}
                   onChangeText={setTitleInput}
                   maxLength={MAX_TITLE_LENGTH}
@@ -393,25 +522,32 @@ export function UpcomingSevenDaysScreen() {
                   placeholderTextColor={COLORS.placeholder}
                   returnKeyType="done"
                   onSubmitEditing={handleAddTask}
-                  accessibilityLabel="New task"
+                  accessibilityLabel="Task title"
                   style={styles.titleInput}
                 />
 
+                <View style={styles.priorityRow}>
+                  <Text style={styles.countText}>Priority</Text>
+                  {(['low', 'medium', 'high'] as const).map((level) => (
+                    <Pressable key={level} accessibilityRole="button" accessibilityState={{ selected: priority === level }}
+                      style={[styles.priorityOption, priority === level && styles.navTabSelected]}
+                      onPress={() => setPriority(priority === level ? undefined : level)}>
+                      <Text style={styles.countText}>{level[0].toUpperCase() + level.slice(1)}</Text>
+                    </Pressable>
+                  ))}
+                </View>
                 <View style={styles.timeGroup}>
                   <View style={styles.timeGroupHeader}>
-                    <Text style={styles.timeGroupLabel}>Time (Optional)</Text>
-                    {hasAnyTimeInput ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear entered times"
-                        onPress={handleClearTimes}
-                      >
-                        <Text style={styles.clearTimeText}>Clear</Text>
-                      </Pressable>
-                    ) : null}
+                    <Text style={styles.timeGroupLabel}>{hasTime ? 'Time' : 'No time scheduled'}</Text>
+                    <Pressable accessibilityRole="button" onPress={() => {
+                      if (hasTime) handleClearTimes();
+                      setHasTime(!hasTime);
+                      setFormError(null);
+                    }}>
+                      <Text style={styles.clearTimeText}>{hasTime ? 'Remove time' : 'Add time'}</Text>
+                    </Pressable>
                   </View>
-
-                  <View style={styles.timeBar}>
+                  {hasTime && <View style={styles.timeBar}>
                     <SegmentedTimeInput
                       label="From"
                       parts={timeStartParts}
@@ -430,8 +566,14 @@ export function UpcomingSevenDaysScreen() {
                       onSubmit={handleAddTask}
                       accessibilityPrefix="End time"
                     />
-                  </View>
+                  </View>}
                 </View>
+
+                {formError ? (
+                  <Text accessibilityRole="alert" style={[styles.statusText, styles.statusError]}>
+                    {formError}
+                  </Text>
+                ) : null}
 
                 <Pressable
                   accessibilityRole="button"
@@ -446,35 +588,10 @@ export function UpcomingSevenDaysScreen() {
                   <Text style={styles.addBtnText}>Add Task</Text>
                 </Pressable>
               </View>
-
-              {feedback ? (
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={[styles.statusText, feedback.isError && styles.statusError]}
-                >
-                  {feedback.text}
-                </Text>
-              ) : null}
-
-              {viewMode === 'list' ? (
-                <RoutineListView
-                  tasks={dayTasks}
-                  onToggle={handleToggleTask}
-                  onEditTitle={handleEditTitle}
-                  onMove={handleMoveTask}
-                  onDelete={handleDeleteTask}
-                />
-              ) : (
-                <TimelineView
-                  tasks={dayTasks}
-                  onToggleTask={handleToggleTask}
-                  onSelectHalfHourSlot={handlePrefillSlot}
-                />
-              )}
-            </View>
+            </ScrollView>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -487,77 +604,35 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
-  scrollContent: {
-    paddingHorizontal: 14,
-    paddingTop: 18,
-    paddingBottom: 32,
-    maxWidth: 960,
-    width: '100%',
-    alignSelf: 'center',
-  },
   calendarCard: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.cardBorder,
-    borderRadius: 22,
-    padding: 16,
-    shadowColor: '#1f261c',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.05,
-    shadowRadius: 20,
-    elevation: 2,
-  },
-  toolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 10,
-  },
-  iconBtn: {
-    width: 38,
-    height: 38,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    borderRadius: 11,
-    backgroundColor: COLORS.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rangeLabel: {
     flex: 1,
-    textAlign: 'center',
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.ink,
-    letterSpacing: -0.4,
+    minHeight: 0,
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+    paddingHorizontal: 6,
+    backgroundColor: COLORS.surface,
   },
-  todayRow: {
+  listContent: { paddingBottom: 12 },
+  hidden: { display: 'none' },
+  restoreButton: { alignSelf: 'flex-start', padding: 8, marginTop: 4, backgroundColor: COLORS.surfaceMuted, borderRadius: 6 },
+  priorityRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  priorityOption: { padding: 8, borderWidth: 1, borderColor: COLORS.line, borderRadius: 7 },
+  bottomNav: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.surface, paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
+  navTab: { flex: 1, minHeight: 44, flexDirection: 'row', gap: 5, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
+  navTabSelected: { backgroundColor: COLORS.accentTint },
+  navLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
+  navLabelSelected: { color: COLORS.error, fontWeight: '800' },
+  plusBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: COLORS.accent,
     alignItems: 'center',
-    marginBottom: 14,
-  },
-  todayBtn: {
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.white,
-    height: 32,
-    borderRadius: 10,
-    paddingHorizontal: 14,
     justifyContent: 'center',
-    alignItems: 'center',
-  },
-  todayBtnActive: {
-    backgroundColor: COLORS.surfaceMuted,
-  },
-  todayBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.ink,
-  },
-  todayBtnTextActive: {
-    color: COLORS.muted,
   },
   daysGrid: {
+    marginVertical: 12,
     flexDirection: 'row',
     gap: 5,
   },
@@ -568,11 +643,11 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderSoft,
     borderRadius: 12,
     backgroundColor: COLORS.surfaceMuted,
-    paddingVertical: 10,
-    paddingHorizontal: 2,
+    paddingVertical: 3,
+    paddingHorizontal: 1,
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 74,
+    minHeight: 48,
   },
   dayCardSelected: {
     backgroundColor: COLORS.accent,
@@ -583,6 +658,18 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 3,
   },
+  dayCardComplete: {
+    backgroundColor: '#dff4e6',
+    borderColor: '#8cc5a0',
+  },
+  dayCardCompleteSelected: {
+    backgroundColor: '#237247',
+    borderColor: '#237247',
+    shadowColor: '#237247',
+  },
+  completeText: {
+    color: '#215c39',
+  },
   dayCardTodayOutline: {
     borderColor: COLORS.accentBorder,
   },
@@ -592,10 +679,10 @@ const styles = StyleSheet.create({
     color: COLORS.weekday,
   },
   dateNumber: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.ink,
-    marginVertical: 2,
+    marginVertical: 0,
   },
   dayBottom: {
     fontSize: 9,
@@ -609,32 +696,21 @@ const styles = StyleSheet.create({
     color: 'rgba(255, 255, 255, 0.88)',
   },
   detailsCard: {
-    marginTop: 18,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    borderRadius: 16,
-    padding: 16,
-    backgroundColor: COLORS.surface,
-  },
-  detailsHead: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
+    flex: 1,
+    minHeight: 0,
   },
   detailsHeadText: {
     flex: 1,
   },
-  detailsKicker: {
-    color: COLORS.kicker,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginBottom: 4,
+  listControls: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 3,
   },
   detailsTitle: {
-    fontSize: 19,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.ink,
     letterSpacing: -0.3,
@@ -652,19 +728,46 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.line,
     backgroundColor: COLORS.white,
-    height: 36,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 8,
+    paddingHorizontal: 7,
   },
   viewToggleText: {
     fontSize: 12,
     fontWeight: '700',
     color: COLORS.ink,
   },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(32, 36, 31, 0.46)',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '100%',
+    borderRadius: 20,
+    backgroundColor: COLORS.surface,
+    overflow: 'hidden',
+  },
+  modalContent: {
+    padding: 16,
+    gap: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  cancelBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
   form: {
-    marginTop: 16,
-    marginBottom: 10,
-    gap: 10,
+    gap: 12,
   },
   titleInput: {
     height: 44,

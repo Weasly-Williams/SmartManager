@@ -14,7 +14,7 @@ import {
 interface RoutineListViewProps {
   tasks: readonly RoutineTask[];
   onToggle: (id: string) => void;
-  onEditTitle: (id: string, title: string) => void;
+  onEditTask: (id: string, title: string, priority: RoutineTask['priority']) => void;
   onMove: (id: string, direction: -1 | 1) => void;
   onDelete: (id: string) => void;
 }
@@ -22,12 +22,13 @@ interface RoutineListViewProps {
 export function RoutineListView({
   tasks,
   onToggle,
-  onEditTitle,
+  onEditTask,
   onMove,
   onDelete,
 }: RoutineListViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
+  const [draftPriority, setDraftPriority] = useState<RoutineTask['priority']>();
 
   if (tasks.length === 0) {
     return <Text style={styles.empty}>No tasks for this day.</Text>;
@@ -36,6 +37,7 @@ export function RoutineListView({
   function startEditing(task: RoutineTask) {
     setEditingId(task.id);
     setDraftTitle(task.title);
+    setDraftPriority(task.priority);
   }
 
   function cancelEditing() {
@@ -46,7 +48,7 @@ export function RoutineListView({
   function submitEdit(taskId: string) {
     const trimmed = draftTitle.trim();
     if (!trimmed) return;
-    onEditTitle(taskId, trimmed);
+    onEditTask(taskId, trimmed, draftPriority);
     setEditingId(null);
     setDraftTitle('');
   }
@@ -78,6 +80,17 @@ export function RoutineListView({
                   accessibilityLabel={`Edit ${task.title}`}
                   style={styles.editInput}
                 />
+                <View style={styles.priorityRow}>
+                  {([undefined, 'low', 'medium', 'high'] as const).map((priority) => (
+                    <Pressable key={priority ?? 'unset'} accessibilityRole="button"
+                      accessibilityLabel={priority ? priority + ' priority' : 'No priority'}
+                      accessibilityState={{ selected: priority === draftPriority }}
+                      onPress={() => setDraftPriority(priority)}
+                      style={[styles.priorityButton, priority === draftPriority && styles.prioritySelected]}>
+                      <Text style={styles.timeBadgeText}>{priority ? priority[0].toUpperCase() + priority.slice(1) : 'None'}</Text>
+                    </Pressable>
+                  ))}
+                </View>
                 <View style={styles.editActions}>
                   <Pressable
                     accessibilityRole="button"
@@ -111,6 +124,7 @@ export function RoutineListView({
                     <Text style={[styles.title, task.completed && styles.titleDone]}>
                       {task.title}
                     </Text>
+                    {task.priority && <Text style={styles.timeBadgeText}>{task.priority[0].toUpperCase() + task.priority.slice(1)} priority</Text>}
                     {timeRange ? (
                       <View style={styles.timeBadge}>
                         <Text style={styles.timeBadgeText}>{timeRange}</Text>
@@ -167,6 +181,9 @@ export function RoutineListView({
 }
 
 const styles = StyleSheet.create({
+  priorityRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.line, borderRadius: 6 },
+  prioritySelected: { backgroundColor: COLORS.accentTint, borderColor: COLORS.accentBorder },
   list: {
     marginTop: 4,
   },

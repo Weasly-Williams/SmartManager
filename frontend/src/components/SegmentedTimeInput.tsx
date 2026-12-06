@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from 'react';
+import { useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { COLORS } from '../theme/colors';
 import {
@@ -11,7 +11,7 @@ interface SegmentedTimeInputProps {
   label: string;
   parts: TimeParts;
   onChange: (next: TimeParts) => void;
-  hourRef?: RefObject<TextInput | null>;
+  hourRef?: RefObject<ComponentRef<typeof TextInput> | null>;
   onSubmit?: () => void;
   accessibilityPrefix: string;
 }
@@ -24,7 +24,7 @@ export function SegmentedTimeInput({
   onSubmit,
   accessibilityPrefix,
 }: SegmentedTimeInputProps) {
-  const minuteInputRef = useRef<TextInput>(null);
+  const minuteInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [focusedSegment, setFocusedSegment] = useState<'hour' | 'minute' | null>(null);
 
   function handleHourChange(raw: string) {

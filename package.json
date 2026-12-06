@@ -5,8 +5,10 @@
   "workspaces": ["frontend", "backend"],
   "engines": { "node": ">=24.14.0 <25" },
   "scripts": {
-    "test": "npm run test --workspace backend -- --runInBand",
-    "test:ai": "npm run test --workspace backend -- --runInBand src/aiAssistant.test.ts --verbose",
+    "test": "npm run test:backend && npm run test:frontend",
+    "test:backend": "npm run test --workspace backend -- --runInBand --roots src",
+    "test:frontend": "npm run test --workspace frontend",
+    "test:ai": "npm run test --workspace backend -- --runInBand --roots src --verbose --runTestsByPath src/aiAssistant.test.ts src/assistantApi.test.ts",
     "dev:frontend": "npm run start --workspace frontend",
     "dev:backend": "npm run dev --workspace backend",
     "android": "npm run android --workspace frontend",

@@ -1,8 +1,14 @@
+import { prepareAssistantChanges, scheduleContext, undoAssistantChanges } from '../src/utils/assistantChanges.ts';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   EMPTY_TIME_PARTS,
   FULL_DAY_PERIOD,
+  CALENDAR_HOUR_HEIGHTS,
+  calendarSlotsFrom,
+  calendarHourHeight,
+  sleepDurationMinutes,
+  sleepSpansForDay,
   HALF_HOUR_SLOTS,
   addDays,
   addThirtyMinutes,
@@ -197,4 +203,99 @@ describe('7-day upcoming view & half-hour schedule utilities', () => {
     const jan30 = normalizeNoon(new Date(2026, 0, 30));
     assert.equal(dateKey(addDays(jan30, 7)), '2026-02-06');
   });
+});
+
+// Sleep settings use wall-clock minutes, not dates, so they wrap through midnight.
+test('sleep spans and duration support overnight, midnight and daytime schedules', () => {
+  const overnight = { bedtime: '23:15', wakeTime: '07:45' };
+  assert.equal(sleepDurationMinutes(overnight), 510);
+  assert.deepEqual(sleepSpansForDay(overnight), [{ start: 0, end: 465 }, { start: 1395, end: 1440 }]);
+  assert.equal(sleepDurationMinutes({ bedtime: '22:00', wakeTime: '00:00' }), 120);
+  assert.equal(sleepDurationMinutes({ bedtime: '07:00', wakeTime: '07:00' }), null);
+  assert.deepEqual(sleepSpansForDay({ bedtime: '08:00', wakeTime: '15:15' }), [{ start: 480, end: 915 }]);
+});
+
+test('timeline starts at exact wake time without losing the regular half-hour grid', () => {
+  const slots = calendarSlotsFrom(435);
+  assert.deepEqual(slots.slice(0, 2), [{ start: 435, end: 450 }, { start: 450, end: 480 }]);
+  assert.deepEqual(slots.at(-1), { start: 1410, end: 1440 });
+  assert.equal(calendarSlotsFrom(0).length, 48);
+  assert.ok(CALENDAR_HOUR_HEIGHTS.Compact < CALENDAR_HOUR_HEIGHTS.Standard);
+  assert.ok(CALENDAR_HOUR_HEIGHTS.Standard < CALENDAR_HOUR_HEIGHTS.Expanded);
+});
+
+test('tasks crossing wake time are clipped, not lost; earlier tasks remain in full day', () => {
+  const makeTask = (id, timeStart, timeEnd) => ({ id, title: id, timeStart, timeEnd, date: '2026-12-06', completed: false, createdAt: '2026-12-06T00:00:00Z', rank: 0 });
+  const tasks = [makeTask('early', '05:30', '06:00'), makeTask('overlap', '07:00', '08:00')];
+  const blocks = buildTimelineBlocks(tasks, { ...FULL_DAY_PERIOD, startHour: 437 / 60 });
+  assert.deepEqual(blocks.map(({task, topMinutes, durationMinutes}) => [task.id, topMinutes, durationMinutes]), [['overlap', 0, 43]]);
+  assert.equal(buildTimelineBlocks(tasks).length, 2);
+});
+
+test('pinch spacing is continuous, bounded, and ignores invalid input', () => {
+  assert.equal(calendarHourHeight(60, 1.28), 77);
+  assert.equal(calendarHourHeight(90, 0.8), 72);
+  assert.equal(calendarHourHeight(60, 0.1), 36);
+  assert.equal(calendarHourHeight(90, 3), 140);
+  assert.equal(calendarHourHeight(NaN, NaN), 60);
+});
+
+const assistantWindow = { firstDay: '2026-12-06', lastDay: '2026-12-12', bedtime: '23:00', wakeTime: '07:00' };
+const testRoutine = (id, start, end, priority) => ({ id, title: id, date: assistantWindow.firstDay,
+  timeStart: start, timeEnd: end, priority, completed: false, createdAt: '2026-12-06T12:00:00Z', rank: 1 });
+const assistantTasks = [testRoutine('reading', '09:00', '10:00', 'medium'), testRoutine('optional', '11:00', '12:00', 'low')];
+const moveReading = { action: 'move', id: 'reading', date: assistantWindow.firstDay, start: '11:00', end: '12:00', reason: 'Move reading to a later hour.' };
+const archiveOptional = { action: 'archive', id: 'optional', date: null, start: null, end: null, reason: 'Explicitly marked low priority.' };
+const review = (changes, tasks = assistantTasks) => ({ ...assistantWindow, message: 'Review first.', changes,
+  snapshot: JSON.stringify(scheduleContext(tasks, assistantWindow.firstDay, assistantWindow.lastDay)) });
+
+describe('Assistant review, apply, and undo', () => {
+  test('applies only selected changes and blocks a move that depends on an unselected archive', () => {
+    const { next } = prepareAssistantChanges(assistantTasks, review([archiveOptional]), assistantWindow);
+    assert.equal(next[0], assistantTasks[0]);
+    assert.equal(next[1].archived, true);
+    assert.equal(assistantTasks[1].archived, undefined);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([moveReading]), assistantWindow), /overlap/);
+  });
+  test('applies a safe combined batch and rolls back only its schedule fields', () => {
+    const { next, undo } = prepareAssistantChanges(assistantTasks, review([moveReading, archiveOptional]), assistantWindow);
+    assert.equal(next[0].timeStart, '11:00');
+    assert.equal(next[1].archived, true);
+    const withLaterEdit = [{ ...next[0], title: 'Renamed reading' }, next[1], testRoutine('new', '', '', 'high')];
+    const restored = undoAssistantChanges(withLaterEdit, undo);
+    assert.equal(restored[0].timeStart, '09:00');
+    assert.equal(restored[0].title, 'Renamed reading');
+    assert.equal(restored[1].archived, false);
+    assert.equal(restored[2], withLaterEdit[2]);
+    assert.throws(() => undoAssistantChanges([{ ...next[0], timeStart: '16:00', timeEnd: '17:00' }, next[1]], undo), /newer change/);
+  });
+  test('does not apply stale, high-priority, malformed, or sleep-overlapping proposals', () => {
+    const changed = [{ ...assistantTasks[0], priority: 'high' }, assistantTasks[1]];
+    assert.throws(() => prepareAssistantChanges(changed, review([moveReading]), assistantWindow), /schedule changed/);
+    assert.throws(() => prepareAssistantChanges(changed, review([moveReading], changed), assistantWindow), /protected/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...archiveOptional, id: 'reading' }]), assistantWindow), /protected/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: '12:00', end: '12:15' }]), assistantWindow), /duration/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: '06:30', end: '07:30' }]), assistantWindow), /overlap/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: 'bad', end: '' }]), assistantWindow), /invalid/);
+  });
+});
+
+test('the seven day cards roll forward when today advances at midnight', () => {
+  const before = getUpcomingDays(new Date(2026, 11, 31, 23, 59)).map(dateKey);
+  const after = getUpcomingDays(new Date(2027, 0, 1, 0, 1)).map(dateKey);
+  assert.deepEqual(after.slice(0, 6), before.slice(1));
+  assert.equal(after.length, 7);
+  assert.equal(after.at(-1), '2027-01-07');
+});
+
+test('untimed tasks stay out of the timeline and retain their day-list entry', () => {
+  const untimed = testRoutine('day-only', '', '', 'low');
+  const timed = testRoutine('timed', '09:00', '09:30', 'medium');
+  assert.deepEqual(buildTimelineBlocks([untimed, timed]).map(({ task }) => task.id), ['timed']);
+  assert.ok(sortDayTasks([untimed, timed], assistantWindow.firstDay).includes(untimed));
+});
+
+test('changing the sleep schedule invalidates an outstanding proposal', () => {
+  const newSettings = { ...assistantWindow, wakeTime: '08:00' };
+  assert.throws(() => prepareAssistantChanges(assistantTasks, review([archiveOptional]), newSettings), /schedule changed/);
 });
