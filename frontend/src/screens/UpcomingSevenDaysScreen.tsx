@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -65,8 +65,8 @@ export function UpcomingSevenDaysScreen() {
     isError: false,
   });
 
-  const titleInputRef = useRef<TextInput>(null);
-  const timeEndHourRef = useRef<TextInput>(null);
+  const titleInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const timeEndHourRef = useRef<ComponentRef<typeof TextInput>>(null);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
