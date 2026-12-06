@@ -18,7 +18,8 @@ import {
   ListIcon,
   PlusIcon,
 } from '../components/Icons';
-import { AssistantChat } from '../components/AssistantChat';
+import { AssistantChat, scheduleContext, type Proposal } from '../components/AssistantChat';
+import { loadCalendarPreferences } from '../storage/calendarPreferences';
 import { RoutineListView } from '../components/RoutineListView';
 import { SegmentedTimeInput } from '../components/SegmentedTimeInput';
 import { TimelineView } from '../components/TimelineView';
@@ -62,6 +63,8 @@ export function UpcomingSevenDaysScreen() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const [titleInput, setTitleInput] = useState('');
+  const [priority, setPriority] = useState<RoutineTask['priority']>();
+  const [hasOpenedAssistant, setHasOpenedAssistant] = useState(false);
   const [hasTime, setHasTime] = useState(false);
   const [timeStartParts, setTimeStartParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [timeEndParts, setTimeEndParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
@@ -73,6 +76,7 @@ export function UpcomingSevenDaysScreen() {
   const titleInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const timeEndHourRef = useRef<ComponentRef<typeof TextInput>>(null);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const routinesRef = useRef<RoutineTask[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,6 +84,7 @@ export function UpcomingSevenDaysScreen() {
     loadRoutines()
       .then((items) => {
         if (cancelled) return;
+        routinesRef.current = items;
         setRoutines(items);
         setLoaded(true);
         setFeedback(null);
@@ -99,23 +104,54 @@ export function UpcomingSevenDaysScreen() {
   }, []);
 
   function persistNextRoutines(updater: (current: RoutineTask[]) => RoutineTask[]) {
-    setRoutines((prev) => {
-      const next = updater(prev);
-      writeQueueRef.current = writeQueueRef.current
-        .then(() => saveRoutines(next))
-        .catch(() => {
-          setFeedback({
-            text: 'Could not save changes locally.',
-            isError: true,
-          });
-        });
-      return next;
+    const next = updater(routinesRef.current);
+    routinesRef.current = next;
+    setRoutines(next);
+    const save = writeQueueRef.current.then(() => saveRoutines(next));
+    writeQueueRef.current = save.catch(() => {
+      setFeedback({ text: 'Could not save changes locally.', isError: true });
     });
+    return save;
   }
 
   const upcomingDays = useMemo(() => getUpcomingDays(weekStart, WEEK_LENGTH), [weekStart]);
   const selectedKey = dateKey(selectedDate);
-  const dayTasks = useMemo(() => sortDayTasks(routines, selectedKey), [routines, selectedKey]);
+  const activeRoutines = useMemo(() => routines.filter((t) => !t.archived), [routines]);
+  const dayTasks = useMemo(() => sortDayTasks(activeRoutines, selectedKey), [activeRoutines, selectedKey]);
+  const archivedDay = routines.filter((t) => t.archived && t.date === selectedKey);
+  const assistantStart = dateKey(weekStart < today ? today : weekStart);
+  const assistantEnd = dateKey(addDays(weekStart < today ? today : weekStart, 6));
+
+  async function applyAssistantProposal(proposal: Proposal) {
+    const { sleep } = await loadCalendarPreferences();
+    const before = routinesRef.current;
+    if (proposal.firstDay !== assistantStart || proposal.lastDay !== assistantEnd ||
+        proposal.bedtime !== sleep.bedtime || proposal.wakeTime !== sleep.wakeTime ||
+        proposal.snapshot !== JSON.stringify(scheduleContext(before, proposal.firstDay, proposal.lastDay))) {
+      throw new Error('Your schedule changed. Discard this proposal and ask again.');
+    }
+    const changes = new Map(proposal.changes.map((change) => [change.id, change]));
+    if (changes.size !== proposal.changes.length || changes.size < 1 || changes.size > 3) throw new Error('Invalid proposal.');
+    const next = before.map((task) => {
+      const change = changes.get(task.id);
+      if (!change) return task;
+      changes.delete(task.id);
+      if (task.archived || task.completed || !change.reason || task.date < assistantStart || task.date > assistantEnd) throw new Error('Invalid task change.');
+      if (change.action === 'archive' && task.priority === 'low') return { ...task, archived: true };
+      if (change.action === 'move' && task.priority !== 'high' && typeof change.date === 'string' &&
+          change.date >= assistantStart && change.date <= assistantEnd &&
+          typeof change.start === 'string' && typeof change.end === 'string' && !validateTimeRange(change.start, change.end)) {
+        return { ...task, date: change.date, timeStart: change.start, timeEnd: change.end };
+      }
+      throw new Error('Invalid task change.');
+    });
+    if (changes.size) throw new Error('A proposed task no longer exists.');
+    try { await persistNextRoutines(() => next); }
+    catch {
+      if (routinesRef.current === next) { routinesRef.current = before; setRoutines(before); }
+      throw new Error('Could not save the changes. The proposal was not applied.');
+    }
+  }
   const isShowingTodayWindow = sameDay(weekStart, today) && sameDay(selectedDate, today);
 
   function handleAddTask() {
@@ -160,6 +196,7 @@ export function UpcomingSevenDaysScreen() {
       completed: false,
       createdAt: now.toISOString(),
       rank: now.getTime(),
+      priority,
       timeStart: startResult.value,
       timeEnd: endResult.value,
     };
@@ -222,6 +259,7 @@ export function UpcomingSevenDaysScreen() {
   function closeAddTask() {
     setIsAddTaskOpen(false);
     setTitleInput('');
+    setPriority(undefined);
     handleClearTimes();
     setHasTime(false);
     setFormError(null);
@@ -286,7 +324,7 @@ export function UpcomingSevenDaysScreen() {
           <View style={styles.daysGrid}>
             {upcomingDays.map((day) => {
               const key = dateKey(day);
-              const dayItems = routines.filter((item) => item.date === key);
+              const dayItems = activeRoutines.filter((item) => item.date === key);
               const doneCount = dayItems.filter((item) => item.completed).length;
               const allDone = dayItems.length > 0 && doneCount === dayItems.length;
               const isSelected = sameDay(day, selectedDate);
@@ -374,6 +412,12 @@ export function UpcomingSevenDaysScreen() {
                   onMove={handleMoveTask}
                   onDelete={handleDeleteTask}
                 />
+                {archivedDay.map((task) => (
+                  <Pressable key={task.id} accessibilityRole="button" style={styles.restoreButton}
+                    onPress={() => void persistNextRoutines((current) => current.map((t) => t.id === task.id ? { ...t, archived: false } : t))}>
+                    <Text style={styles.countText}>Restore archived task: {task.title}</Text>
+                  </Pressable>
+                ))}
               </ScrollView>
             ) : (
               <TimelineView
@@ -385,14 +429,18 @@ export function UpcomingSevenDaysScreen() {
             )}
           </View>
         </View>}
-        {viewMode === 'assistant' && <AssistantChat />}
+        {hasOpenedAssistant && (
+          <View style={[styles.flex, viewMode !== 'assistant' && styles.hidden]}>
+            <AssistantChat tasks={activeRoutines} firstDay={assistantStart} lastDay={assistantEnd} onApply={applyAssistantProposal} />
+          </View>
+        )}
         <View style={styles.bottomNav}>
           {([['list', 'List'], ['calendar', 'Calendar'], ['assistant', 'Assistant']] as const).map(([mode, label]) => (
             <Pressable
               key={mode}
               accessibilityRole="tab"
               accessibilityState={{ selected: viewMode === mode }}
-              onPress={() => setViewMode(mode)}
+              onPress={() => { if (mode === 'assistant') setHasOpenedAssistant(true); setViewMode(mode); }}
               style={({ pressed }) => [styles.navTab, viewMode === mode && styles.navTabSelected, pressed && styles.pressed]}
             >
               {mode === 'list' && <ListIcon />}
@@ -450,6 +498,16 @@ export function UpcomingSevenDaysScreen() {
                   style={styles.titleInput}
                 />
 
+                <View style={styles.priorityRow}>
+                  <Text style={styles.countText}>Priority</Text>
+                  {(['low', 'medium', 'high'] as const).map((level) => (
+                    <Pressable key={level} accessibilityRole="button" accessibilityState={{ selected: priority === level }}
+                      style={[styles.priorityOption, priority === level && styles.navTabSelected]}
+                      onPress={() => setPriority(priority === level ? undefined : level)}>
+                      <Text style={styles.countText}>{level[0].toUpperCase() + level.slice(1)}</Text>
+                    </Pressable>
+                  ))}
+                </View>
                 <View style={styles.timeGroup}>
                   <View style={styles.timeGroupHeader}>
                     <Text style={styles.timeGroupLabel}>{hasTime ? 'Time' : 'No time scheduled'}</Text>
@@ -528,6 +586,10 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
   },
   listContent: { paddingBottom: 12 },
+  hidden: { display: 'none' },
+  restoreButton: { alignSelf: 'flex-start', padding: 8, marginTop: 4, backgroundColor: COLORS.surfaceMuted, borderRadius: 6 },
+  priorityRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  priorityOption: { padding: 8, borderWidth: 1, borderColor: COLORS.line, borderRadius: 7 },
   bottomNav: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.surface, paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
   navTab: { flex: 1, minHeight: 44, flexDirection: 'row', gap: 5, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
   navTabSelected: { backgroundColor: COLORS.accentTint },

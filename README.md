@@ -283,3 +283,14 @@ Each case uses fresh mocked dependencies and fixed dates. The seven remaining ca
 For the code review assignment, the reviewer should check out the submitted branch/commit, run `npm ci` followed by `npm run test:ai`, and capture the command, named results, and final summary. Include the actual branch/commit repository URL in Code Review Form-2. The reviewer must separately complete the form, capture its summary, and prepare the required PDF with identifying information and the course's filename convention. Terminal test output alone does not complete the review artifact.
 
 Update this README as application features, database tables, and deployment requirements are added.
+
+
+### Schedule Assistant (local prototype)
+
+1. In **backend/.env**, set `OPENAI_API_KEY` and a separate random `ASSISTANT_ACCESS_TOKEN` (at least 24 characters). Optionally set `OPENAI_MODEL` (default: `gpt-6-luna`). Never put the OpenAI key in the Expo app or commit either secret.
+2. Run `npm run dev --workspace backend` from the repository root. Set `EXPO_PUBLIC_API_URL` in **frontend/.env** to the server address. For a physical phone on a trusted private Wi-Fi network, use your PC’s LAN IP and backend port (for example, `http://192.168.1.20:3000`). Restart Expo if you change its environment.
+3. Open **Assistant** and enter the Assistant access token, **not** the OpenAI key. Keep this shared-code prototype off the public internet; production needs HTTPS and authenticated per-user access.
+
+The Assistant shares only the visible planning window (seven upcoming days), sleep times, and up to eight recent chat turns with OpenAI. Responses are requested with storage disabled. It can offer empathetic planning support, not clinical care. It cannot execute actions or access the database. Schedule changes are validated and only written to local storage after **Apply changes**. High-priority and completed tasks are protected from Assistant changes. Mark optional tasks **Low** on creation to allow archive suggestions; archived tasks can be restored from List on their original day.
+
+The authenticated `GET /api/assistant/health` checks access to the configured OpenAI model (cached for 30 seconds); it doesn't generate a response. Backend unit tests use a fake OpenAI provider. To verify live generation after adding a key, send a message from the Assistant tab with a test schedule.

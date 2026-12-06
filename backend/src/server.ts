@@ -2,6 +2,7 @@ import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import mysql from 'mysql2/promise';
+import { createAssistantRouter } from './assistantApi.js';
 import type { Task } from './taskSorter.js';
 
 const app = express();
@@ -19,6 +20,12 @@ const pool = mysql.createPool({
 app.disable('x-powered-by');
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:8081' }));
 app.use(express.json({ limit: '1mb' }));
+
+app.use('/api/assistant', createAssistantRouter({
+  apiKey: process.env.OPENAI_API_KEY,
+  accessToken: process.env.ASSISTANT_ACCESS_TOKEN,
+  model: process.env.OPENAI_MODEL,
+}));
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'smart-manager-api' });

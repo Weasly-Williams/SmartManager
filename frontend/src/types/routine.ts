@@ -7,6 +7,8 @@ export interface RoutineTask {
   completed: boolean;
   createdAt: string;
   rank: number;
+  priority?: 'low' | 'medium' | 'high';
+  archived?: boolean;
   timeStart: string;
   timeEnd: string;
 }
