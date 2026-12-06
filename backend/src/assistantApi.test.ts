@@ -59,7 +59,7 @@ describe('assistant input and schedule policy', () => {
 async function withApi(
   mock: typeof fetch,
   run: (url: string) => Promise<void>,
-  config: { apiKey?: string; accessToken?: string } = { apiKey: 'fake-key', accessToken: token }
+  config: { apiKey?: string; accessToken?: string; localDevices?: string; production?: boolean } = { apiKey: 'fake-key', accessToken: token }
 ) {
   const app = express();
   app.use(express.json());
@@ -92,6 +92,20 @@ describe('assistant HTTP, mocked upstream', () => {
       expect((await fetch(url + '/health', { headers })).status).toBe(200);
       expect(called).toBe(1);
     });
+  });
+
+  test('code-free preview allows only explicitly listed direct local devices', async () => {
+    const request: typeof fetch = async () => Response.json({ id: 'gpt-6-luna' });
+    await withApi(request, async (url) => {
+      expect((await fetch(url + '/health')).status).toBe(200);
+      expect((await fetch(url + '/health', { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status).toBe(401);
+    }, { apiKey: 'fake-key', localDevices: '127.0.0.1' });
+    await withApi(request, async (url) => {
+      expect((await fetch(url + '/health')).status).toBe(401);
+    }, { apiKey: 'fake-key', accessToken: token, localDevices: '127.0.0.1', production: true });
+    await withApi(request, async (url) => {
+      expect((await fetch(url + '/health')).status).toBe(401);
+    }, { apiKey: 'fake-key', localDevices: '192.168.0.8' });
   });
 
   test('returns 503 for missing configuration or unavailable provider', async () => {
@@ -141,6 +155,76 @@ describe('assistant HTTP, mocked upstream', () => {
     });
     await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : Response.json({ status: 'incomplete' }), async (url) => {
       expect((await chat(url)).status).toBe(503);
+    });
+  });
+
+  test('chooses new times today without asking, preserving sleep, fixed tasks, and task lengths', async () => {
+    const today = { ...base, prompt: 'Can you change what times today’s tasks are set to be more organized?',
+      localDay: day, localTime: '12:40',
+      tasks: [...base.tasks, { ...base.tasks[0], id: 'second', start: '18:00', end: '' },
+        { ...base.tasks[0], id: 'now', start: '12:30', end: '13:00' }],
+    };
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() :
+      goodResponse({ message: 'I can help rearrange today.', changes: [], organizeToday: true }), async (url) => {
+      const result = await (await chat(url, today)).json();
+      expect(result.changes).toEqual([
+        expect.objectContaining({ id: 'read', start: '14:00', end: '15:00', date: day }),
+        expect.objectContaining({ id: 'second', start: '15:00', end: '', date: day }),
+      ]);
+      for (const change of result.changes) {
+        expect(validatePlan({ message: result.message, changes: [change] }, parsePlanInput(today)!)).not.toBeNull();
+      }
+    });
+  });
+
+  test('does not move tasks to another day when today has no space or is outside the loaded week', async () => {
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() :
+      goodResponse({ message: 'I can help rearrange today.', changes: [], organizeToday: true }), async (url) => {
+      for (const [localDay, localTime] of [[day, '22:55'], ['2026-12-05', '12:00']]) {
+        const result = await (await chat(url, { ...base, localDay, localTime })).json();
+        expect(result.changes).toEqual([]);
+      }
+    });
+  });
+
+  test('keeps a valid move when another proposed move is protected', async () => {
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() :
+      goodResponse({ ...plan, organizeToday: false, changes: [move, { ...move, id: 'exam' }] }), async (url) => {
+      const result = await (await chat(url)).json();
+      expect(result.changes).toEqual([move]);
+      expect(result.message).toContain('skipped');
+    });
+  });
+
+  test('only lets the AI order selected leftovers and rejects incomplete or invented indexes', async () => {
+    let calls = 0;
+    const list = { tasks: [{ title: 'Laundry', priority: 'low' }, { title: 'Submit a form', priority: 'medium' }] };
+    await withApi(async (url, init) => {
+      expect(String(url)).toMatch(/\/responses$/);
+      const body = JSON.parse(String(init?.body));
+      expect(body.store).toBe(false);
+      expect(JSON.parse(body.input)).toEqual(list.tasks.map((task, index) => ({ index, ...task })));
+      return goodResponse({ order: ++calls === 1 ? [1, 0] : [1, 1] });
+    }, async (url) => {
+      const submit = (body: unknown, auth = headers) => fetch(url + '/carryover-order', {
+        method: 'POST', headers: auth, body: JSON.stringify(body),
+      });
+      expect((await submit(list, { Authorization: 'Bearer invalid', 'Content-Type': 'application/json' })).status).toBe(401);
+      expect((await submit({ tasks: [{ title: 'One' }] })).status).toBe(400);
+      expect(await (await submit(list)).json()).toEqual({ order: [1, 0] });
+      expect((await submit(list)).status).toBe(503);
+      expect(calls).toBe(2);
+    });
+  });
+
+  test('returns a retryable timeout instead of a generic cancellation', async () => {
+    await withApi(async (url) => {
+      if (String(url).endsWith('/moderations')) return moderation();
+      throw Object.assign(new Error('deadline expired'), { name: 'TimeoutError' });
+    }, async (url) => {
+      const result = await chat(url);
+      expect(result.status).toBe(504);
+      expect(await result.json()).toMatchObject({ error: expect.stringContaining('tap Send') });
     });
   });
 

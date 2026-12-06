@@ -287,9 +287,9 @@ Update this README as application features, database tables, and deployment requ
 
 ### Schedule Assistant (local prototype)
 
-1. In **backend/.env**, set `OPENAI_API_KEY` and a separate random `ASSISTANT_ACCESS_TOKEN` (at least 24 characters). Optionally set `OPENAI_MODEL` (default: `gpt-6-luna`). Never put the OpenAI key in the Expo app or commit either secret.
+1. In **backend/.env**, set `OPENAI_API_KEY`. For authenticated API tooling only, you may also set a separate random `ASSISTANT_ACCESS_TOKEN` (at least 24 characters). Optionally set `OPENAI_MODEL` (default: `gpt-6-luna`). Never put the OpenAI key in the Expo app or commit either secret.
 2. Run `npm run dev --workspace backend` from the repository root. Set `EXPO_PUBLIC_API_URL` in **frontend/.env** to the server address. For a physical phone on a trusted private Wi-Fi network, use your PC’s LAN IP and backend port (for example, `http://192.168.1.20:3000`). Restart Expo if you change its environment.
-3. Open **Assistant** and enter the Assistant access token, **not** the OpenAI key. Keep this shared-code prototype off the public internet; production needs HTTPS and authenticated per-user access.
+3. For a code-free preview, set **ASSISTANT_LOCAL_DEVICES** in **backend/.env** to the comma-separated private IPs of your own devices, then restart the backend and open **Assistant**. Use only a trusted network. If your phone’s IP changes, update the list and restart the backend. The list is ignored in production; an optional bearer token is supported for API clients. Production needs HTTPS and authenticated per-user access.
 
 The Assistant shares only the visible planning window (seven upcoming days), sleep times, and up to eight recent chat turns with OpenAI. Responses are requested with storage disabled. It can offer empathetic planning support, not clinical care. It cannot execute actions or access the database. Schedule changes are validated and only written to local storage after **Apply changes**. High-priority and completed tasks are protected from Assistant changes. Mark optional tasks **Low** on creation to allow archive suggestions; archived tasks can be restored from List on their original day.
 

@@ -24,6 +24,8 @@ app.use(express.json({ limit: '1mb' }));
 app.use('/api/assistant', createAssistantRouter({
   apiKey: process.env.OPENAI_API_KEY,
   accessToken: process.env.ASSISTANT_ACCESS_TOKEN,
+  localDevices: process.env.ASSISTANT_LOCAL_DEVICES,
+  production: process.env.NODE_ENV === 'production',
   model: process.env.OPENAI_MODEL,
 }));
 

@@ -1,3 +1,4 @@
+import { prepareAssistantChanges, scheduleContext, undoAssistantChanges } from '../src/utils/assistantChanges.ts';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
@@ -237,4 +238,44 @@ test('pinch spacing is continuous, bounded, and ignores invalid input', () => {
   assert.equal(calendarHourHeight(60, 0.1), 36);
   assert.equal(calendarHourHeight(90, 3), 140);
   assert.equal(calendarHourHeight(NaN, NaN), 60);
+});
+
+const assistantWindow = { firstDay: '2026-12-06', lastDay: '2026-12-12', bedtime: '23:00', wakeTime: '07:00' };
+const testRoutine = (id, start, end, priority) => ({ id, title: id, date: assistantWindow.firstDay,
+  timeStart: start, timeEnd: end, priority, completed: false, createdAt: '2026-12-06T12:00:00Z', rank: 1 });
+const assistantTasks = [testRoutine('reading', '09:00', '10:00', 'medium'), testRoutine('optional', '11:00', '12:00', 'low')];
+const moveReading = { action: 'move', id: 'reading', date: assistantWindow.firstDay, start: '11:00', end: '12:00', reason: 'Move reading to a later hour.' };
+const archiveOptional = { action: 'archive', id: 'optional', date: null, start: null, end: null, reason: 'Explicitly marked low priority.' };
+const review = (changes, tasks = assistantTasks) => ({ ...assistantWindow, message: 'Review first.', changes,
+  snapshot: JSON.stringify(scheduleContext(tasks, assistantWindow.firstDay, assistantWindow.lastDay)) });
+
+describe('Assistant review, apply, and undo', () => {
+  test('applies only selected changes and blocks a move that depends on an unselected archive', () => {
+    const { next } = prepareAssistantChanges(assistantTasks, review([archiveOptional]), assistantWindow);
+    assert.equal(next[0], assistantTasks[0]);
+    assert.equal(next[1].archived, true);
+    assert.equal(assistantTasks[1].archived, undefined);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([moveReading]), assistantWindow), /overlap/);
+  });
+  test('applies a safe combined batch and rolls back only its schedule fields', () => {
+    const { next, undo } = prepareAssistantChanges(assistantTasks, review([moveReading, archiveOptional]), assistantWindow);
+    assert.equal(next[0].timeStart, '11:00');
+    assert.equal(next[1].archived, true);
+    const withLaterEdit = [{ ...next[0], title: 'Renamed reading' }, next[1], testRoutine('new', '', '', 'high')];
+    const restored = undoAssistantChanges(withLaterEdit, undo);
+    assert.equal(restored[0].timeStart, '09:00');
+    assert.equal(restored[0].title, 'Renamed reading');
+    assert.equal(restored[1].archived, false);
+    assert.equal(restored[2], withLaterEdit[2]);
+    assert.throws(() => undoAssistantChanges([{ ...next[0], timeStart: '16:00', timeEnd: '17:00' }, next[1]], undo), /newer change/);
+  });
+  test('does not apply stale, high-priority, malformed, or sleep-overlapping proposals', () => {
+    const changed = [{ ...assistantTasks[0], priority: 'high' }, assistantTasks[1]];
+    assert.throws(() => prepareAssistantChanges(changed, review([moveReading]), assistantWindow), /schedule changed/);
+    assert.throws(() => prepareAssistantChanges(changed, review([moveReading], changed), assistantWindow), /protected/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...archiveOptional, id: 'reading' }]), assistantWindow), /protected/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: '12:00', end: '12:15' }]), assistantWindow), /duration/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: '06:30', end: '07:30' }]), assistantWindow), /overlap/);
+    assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: 'bad', end: '' }]), assistantWindow), /invalid/);
+  });
 });
