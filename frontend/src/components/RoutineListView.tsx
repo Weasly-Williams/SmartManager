@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { COLORS } from '../theme/colors';
+import { useThemeStyles } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import { MAX_TITLE_LENGTH, formatTimeRange } from '../utils/schedule';
 import {
@@ -26,6 +27,7 @@ export function RoutineListView({
   onMove,
   onDelete,
 }: RoutineListViewProps) {
+  const styles = useThemeStyles(createStyles);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftPriority, setDraftPriority] = useState<RoutineTask['priority']>();
@@ -180,10 +182,10 @@ export function RoutineListView({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
   priorityRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.line, borderRadius: 6 },
-  prioritySelected: { backgroundColor: COLORS.accentTint, borderColor: COLORS.accentBorder },
+  priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.line, borderRadius: 6 },
+  prioritySelected: { backgroundColor: colors.accentTint, borderColor: colors.accentBorder },
   list: {
     marginTop: 4,
   },
@@ -193,7 +195,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     borderTopWidth: 1,
-    borderTopColor: COLORS.line,
+    borderTopColor: colors.line,
   },
   itemFirst: {
     borderTopWidth: 0,
@@ -201,7 +203,7 @@ const styles = StyleSheet.create({
   number: {
     width: 24,
     textAlign: 'center',
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 13,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
@@ -218,14 +220,14 @@ const styles = StyleSheet.create({
     height: 20,
     borderRadius: 5,
     borderWidth: 1.5,
-    borderColor: COLORS.muted,
+    borderColor: colors.muted,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
   },
   checkboxChecked: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   textWrap: {
     flex: 1,
@@ -234,16 +236,16 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 14,
-    color: COLORS.ink,
+    color: colors.ink,
     lineHeight: 19,
   },
   titleDone: {
-    color: COLORS.muted,
+    color: colors.muted,
     textDecorationLine: 'line-through',
   },
   timeBadge: {
     alignSelf: 'flex-start',
-    backgroundColor: COLORS.accentTint,
+    backgroundColor: colors.accentTint,
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
@@ -251,7 +253,7 @@ const styles = StyleSheet.create({
   timeBadgeText: {
     fontSize: 11,
     fontWeight: '600',
-    color: COLORS.accent,
+    color: colors.accent,
   },
   editContainer: {
     flex: 1,
@@ -260,19 +262,19 @@ const styles = StyleSheet.create({
   editInput: {
     height: 38,
     borderWidth: 1,
-    borderColor: COLORS.accent,
+    borderColor: colors.accent,
     borderRadius: 8,
     paddingHorizontal: 10,
     fontSize: 14,
-    color: COLORS.ink,
-    backgroundColor: COLORS.white,
+    color: colors.ink,
+    backgroundColor: colors.surface,
   },
   editActions: {
     flexDirection: 'row',
     gap: 6,
   },
   saveBtn: {
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -280,12 +282,12 @@ const styles = StyleSheet.create({
   saveBtnText: {
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.white,
+    color: colors.white,
   },
   cancelBtn: {
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -293,7 +295,7 @@ const styles = StyleSheet.create({
   cancelBtnText: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   iconActionBtn: {
     width: 30,
@@ -303,7 +305,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   iconPressed: {
-    backgroundColor: COLORS.surfaceHover,
+    backgroundColor: colors.surfaceHover,
   },
   rankActions: {
     gap: 2,
@@ -312,9 +314,9 @@ const styles = StyleSheet.create({
     width: 28,
     height: 24,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 7,
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -329,10 +331,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   deletePressed: {
-    backgroundColor: COLORS.errorTint,
+    backgroundColor: colors.errorTint,
   },
   empty: {
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 13,
     marginTop: 12,
   },

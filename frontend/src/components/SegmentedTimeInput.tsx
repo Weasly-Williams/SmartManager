@@ -1,6 +1,7 @@
 import { useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { COLORS } from '../theme/colors';
+import { useTheme, useThemeStyles } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import {
   sanitizeHourSegment,
   sanitizeMinuteSegment,
@@ -24,6 +25,8 @@ export function SegmentedTimeInput({
   onSubmit,
   accessibilityPrefix,
 }: SegmentedTimeInputProps) {
+  const { colors } = useTheme();
+  const styles = useThemeStyles(createStyles);
   const minuteInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [focusedSegment, setFocusedSegment] = useState<'hour' | 'minute' | null>(null);
 
@@ -100,7 +103,7 @@ export function SegmentedTimeInput({
           onFocus={() => setFocusedSegment('hour')}
           onBlur={handleHourBlur}
           placeholder="12"
-          placeholderTextColor={COLORS.placeholder}
+          placeholderTextColor={colors.placeholder}
           keyboardType="number-pad"
           maxLength={3}
           selectTextOnFocus
@@ -122,7 +125,7 @@ export function SegmentedTimeInput({
           onFocus={() => setFocusedSegment('minute')}
           onBlur={handleMinuteBlur}
           placeholder="30"
-          placeholderTextColor={COLORS.placeholder}
+          placeholderTextColor={colors.placeholder}
           keyboardType="number-pad"
           maxLength={3}
           selectTextOnFocus
@@ -154,7 +157,7 @@ export function SegmentedTimeInput({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: {
     flex: 1,
     minWidth: 0,
@@ -168,7 +171,7 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.muted,
+    color: colors.muted,
   },
   segments: {
     flexDirection: 'row',
@@ -182,18 +185,18 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 13,
     fontWeight: '600',
-    color: COLORS.ink,
+    color: colors.ink,
     paddingHorizontal: 0,
     paddingVertical: 0,
   },
   segmentFocused: {
-    backgroundColor: COLORS.accentTint,
-    color: COLORS.accent,
+    backgroundColor: colors.accentTint,
+    color: colors.accent,
   },
   colon: {
     fontSize: 13,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
     marginHorizontal: 1,
   },
   meridiemBtn: {
@@ -205,15 +208,15 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   meridiemBtnActive: {
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: colors.surfaceMuted,
   },
   meridiemText: {
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   placeholderText: {
-    color: COLORS.placeholder,
+    color: colors.placeholder,
     fontWeight: '500',
   },
   pressed: {

@@ -9,7 +9,8 @@ import {
   saveCalendarPreferences,
   type CalendarPreferences,
 } from '../storage/calendarPreferences';
-import { COLORS } from '../theme/colors';
+import { useThemeStyles } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import {
   CALENDAR_HOUR_HEIGHTS,
@@ -43,6 +44,7 @@ export function TimelineView({
   onToggleTask,
   onSelectHalfHourSlot,
 }: TimelineViewProps) {
+  const styles = useThemeStyles(createStyles);
   const [isPinching, setIsPinching] = useState(false);
   const scrollGesture = useNativeGesture({ enabled: !isPinching });
   const timelineScroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -358,56 +360,56 @@ export function TimelineView({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, minHeight: 0 },
   timelineScroll: { flex: 1, minHeight: 0 },
   timelineScrollContent: { paddingBottom: 8 },
-  modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16, backgroundColor: 'rgba(32, 36, 31, 0.46)' },
-  sleepCard: { width: '100%', maxWidth: 420, maxHeight: '100%', borderRadius: 16, backgroundColor: COLORS.surface, overflow: 'hidden' },
+  modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16, backgroundColor: colors.overlay },
+  sleepCard: { width: '100%', maxWidth: 420, maxHeight: '100%', borderRadius: 16, backgroundColor: colors.surface, overflow: 'hidden' },
   sleepForm: { padding: 14, gap: 5 },
-  sleepTitle: { fontSize: 16, fontWeight: '800', color: '#283457' },
-  sleepRange: { fontSize: 13, fontWeight: '700', color: '#35456e' },
+  sleepTitle: { fontSize: 16, fontWeight: '800', color: colors.sleepTitle },
+  sleepRange: { fontSize: 13, fontWeight: '700', color: colors.sleepText },
   sleepButton: {
     minHeight: 44, paddingHorizontal: 10, borderRadius: 8, justifyContent: 'center',
-    alignItems: 'center', backgroundColor: '#ffffff',
+    alignItems: 'center', backgroundColor: colors.surface,
   },
-  sleepButtonText: { color: '#35456e', fontWeight: '700', fontSize: 12 },
-  sleepInput: { height: 44, backgroundColor: '#ffffff', borderRadius: 8, marginTop: 8, overflow: 'hidden' },
+  sleepButtonText: { color: colors.sleepText, fontWeight: '700', fontSize: 12 },
+  sleepInput: { height: 44, backgroundColor: colors.surface, borderRadius: 8, marginTop: 8, overflow: 'hidden' },
   editActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 },
-  saveButton: { backgroundColor: '#35456e' },
-  saveButtonText: { color: COLORS.white },
-  settingsError: { marginTop: 8, color: COLORS.error, fontSize: 12 },
+  saveButton: { backgroundColor: colors.accent },
+  saveButtonText: { color: colors.white },
+  settingsError: { marginTop: 8, color: colors.error, fontSize: 12 },
   sleepOverlay: { position: 'absolute', top: 0, bottom: 0, left: LABEL_WIDTH, right: 0, zIndex: 1 },
-  sleepStartBlock: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, marginBottom: 4, borderRadius: 7, borderLeftWidth: 3, borderLeftColor: '#8999c3', backgroundColor: '#eef1fa' },
+  sleepStartBlock: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, marginBottom: 4, borderRadius: 7, borderLeftWidth: 3, borderLeftColor: colors.sleepBorder, backgroundColor: colors.sleepTint },
   sleepBand: {
     position: 'absolute', left: 0, right: 0, paddingHorizontal: 8,
-    backgroundColor: 'rgba(180, 194, 231, 0.37)', borderLeftWidth: 3, borderLeftColor: '#8999c3',
+    backgroundColor: colors.sleepOverlay, borderLeftWidth: 3, borderLeftColor: colors.sleepBorder,
     justifyContent: 'center',
   },
-  sleepBandText: { fontSize: 11, fontWeight: '700', color: '#35456e' },
+  sleepBandText: { fontSize: 11, fontWeight: '700', color: colors.sleepText },
   column: {
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 12,
     overflow: 'hidden',
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
   },
   hoursContainer: { position: 'relative' },
   hourRow: { flexDirection: 'row' },
   hourLabelWidth: { width: LABEL_WIDTH },
   hourLabel: {
-    fontSize: 10, fontWeight: '700', color: COLORS.muted,
+    fontSize: 10, fontWeight: '700', color: colors.muted,
     paddingTop: 2, paddingRight: 5, textAlign: 'right',
   },
   halfHourSlot: { flex: 1 },
-  hourDivider: { borderTopWidth: 1, borderTopColor: COLORS.line },
+  hourDivider: { borderTopWidth: 1, borderTopColor: colors.line },
   tinyBlock: { paddingVertical: 0, paddingHorizontal: 5 },
   halfHourDivider: {
     borderTopWidth: 1,
-    borderTopColor: COLORS.halfHourLine,
+    borderTopColor: colors.halfHourLine,
   },
   halfHourPressed: {
-    backgroundColor: COLORS.accentTint,
+    backgroundColor: colors.accentTint,
   },
   blocksOverlay: {
     position: 'absolute',
@@ -424,9 +426,9 @@ const styles = StyleSheet.create({
   },
   block: {
     flex: 1,
-    backgroundColor: COLORS.accentTint,
+    backgroundColor: colors.accentTint,
     borderLeftWidth: 3,
-    borderLeftColor: COLORS.accent,
+    borderLeftColor: colors.accent,
     borderTopRightRadius: 8,
     borderBottomRightRadius: 8,
     paddingHorizontal: 8,
@@ -443,13 +445,13 @@ const styles = StyleSheet.create({
   },
   blockDone: {
     opacity: 0.6,
-    borderLeftColor: COLORS.muted,
-    backgroundColor: COLORS.doneBg,
+    borderLeftColor: colors.muted,
+    backgroundColor: colors.doneBg,
   },
   blockTitle: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   blockTitleCompact: {
     flex: 1,
@@ -457,20 +459,20 @@ const styles = StyleSheet.create({
   blockTime: {
     fontSize: 10,
     fontWeight: '600',
-    color: COLORS.muted,
+    color: colors.muted,
   },
   unscheduledSection: {
     marginBottom: 6,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 8,
   },
   unscheduledLabel: {
     fontSize: 11,
     fontWeight: '800',
-    color: COLORS.kicker,
+    color: colors.kicker,
     letterSpacing: 1.1,
     textTransform: 'uppercase',
     marginBottom: 8,
@@ -485,22 +487,22 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
   },
   dotDone: {
-    backgroundColor: COLORS.line,
+    backgroundColor: colors.line,
   },
   unscheduledTitle: {
     fontSize: 13,
-    color: COLORS.ink,
+    color: colors.ink,
     flex: 1,
   },
   doneText: {
-    color: COLORS.muted,
+    color: colors.muted,
     textDecorationLine: 'line-through',
   },
   empty: {
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 12,
     marginTop: 12,
   },

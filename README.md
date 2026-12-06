@@ -4,7 +4,7 @@ A task manager with AI assistance for people who struggle with attention, organi
 
 ## Project status
 
-Initial environment setup. The starter screen checks the API and database connection; task management and AI features are planned, not implemented yet.
+The mobile app includes local task and calendar management, an Assistant tab, guest access, and email/password account registration and login. Guest task data is stored on the device; account creation and sign-in require the API and MySQL database.
 
 ## Team
 
@@ -163,7 +163,19 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
-Scan the QR code on your phone, or press `a` / `i` for your configured emulator/simulator. Press `r` to reload. Press **Check connection** in the starter app; success says **API and MySQL are connected.** Keep both terminals running while developing. Use `Ctrl+C` in each terminal to stop it.
+Scan the QR code on your phone, or press `a` / `i` for your configured emulator/simulator. Press `r` to reload. Guest access works without the backend; account registration and login require the API and MySQL to be running. Keep both terminals running while developing. Use `Ctrl+C` in each terminal to stop it.
+
+### Authentication
+
+On first launch, choose **Login**, **Register**, or **Continue as Guest**. Guest access works without the backend and keeps task data on the device. Accounts require the Express API and MySQL; registration creates the `users` table automatically. Passwords are stored as salted scrypt hashes, and account sessions are signed and expire after seven days. The account tab shows the signed-in profile or guest status and provides sign-out/sign-in options. Signed-in users can choose light or dark appearance from **Account → Customization**; the preference is saved per account, while guest sessions use light mode.
+
+Set `AUTH_TOKEN_SECRET` in `backend/.env` to a private random value before using accounts beyond local development. For example, generate one in PowerShell with:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+In development, the API can start without this setting but the generated session-signing key changes whenever the backend restarts. Production startup requires `AUTH_TOKEN_SECRET`. Deploy the API over HTTPS and keep the secret only on the backend; never put it in `frontend/.env`.
 
 Check the backend separately in a browser:
 
