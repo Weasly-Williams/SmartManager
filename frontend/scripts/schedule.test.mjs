@@ -279,3 +279,23 @@ describe('Assistant review, apply, and undo', () => {
     assert.throws(() => prepareAssistantChanges(assistantTasks, review([{ ...moveReading, start: 'bad', end: '' }]), assistantWindow), /invalid/);
   });
 });
+
+test('the seven day cards roll forward when today advances at midnight', () => {
+  const before = getUpcomingDays(new Date(2026, 11, 31, 23, 59)).map(dateKey);
+  const after = getUpcomingDays(new Date(2027, 0, 1, 0, 1)).map(dateKey);
+  assert.deepEqual(after.slice(0, 6), before.slice(1));
+  assert.equal(after.length, 7);
+  assert.equal(after.at(-1), '2027-01-07');
+});
+
+test('untimed tasks stay out of the timeline and retain their day-list entry', () => {
+  const untimed = testRoutine('day-only', '', '', 'low');
+  const timed = testRoutine('timed', '09:00', '09:30', 'medium');
+  assert.deepEqual(buildTimelineBlocks([untimed, timed]).map(({ task }) => task.id), ['timed']);
+  assert.ok(sortDayTasks([untimed, timed], assistantWindow.firstDay).includes(untimed));
+});
+
+test('changing the sleep schedule invalidates an outstanding proposal', () => {
+  const newSettings = { ...assistantWindow, wakeTime: '08:00' };
+  assert.throws(() => prepareAssistantChanges(assistantTasks, review([archiveOptional]), newSettings), /schedule changed/);
+});

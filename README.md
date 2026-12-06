@@ -256,19 +256,21 @@ The main branch holds stable work; avoid direct commits to main. Create feature 
 
 ## Running Unit Tests
 
+GitHub Actions runs both suites, TypeScript checks, and frontend lint on main and Assistant branch pushes and on pull requests into main. The Render deployment runs only after the checks pass on a push to main.
+
 Install dependencies from the repository root with `npm ci`. Tests use Jest and mocked AI/repository interfaces: no API keys, live model calls, MySQL, Docker, `.env` files, or running servers are required.
 
 ```sh
-# All backend tests
+# Backend and frontend regression tests
 npm test
-# Five implemented AI assistant tests plus seven skipped TODO stubs
+# Assistant-specific tests (prototype plus current OpenAI route)
 npm run test:ai
 # Check backend TypeScript and compile
 npm run typecheck --workspace backend
 npm run build:backend
 ```
 
-The AI assistant foundation is in `backend/src/aiAssistant.ts`; its tests are in `backend/src/aiAssistant.test.ts`. It is not connected to an Express route, a real AI provider, authentication, or MySQL yet. Future adapters must obtain user identity from authenticated server context and enforce ownership in the database update itself. Advice mode is an explicit application input, not inferred from prompt wording. Schedule timestamps are UTC epoch milliseconds; natural-language date interpretation is not implemented.
+The earlier AI assistant prototype is in `backend/src/aiAssistant.ts`; its tests are in `backend/src/aiAssistant.test.ts`. That prototype is not connected to an Express route, a real AI provider, authentication, or MySQL yet. Future adapters must obtain user identity from authenticated server context and enforce ownership in the database update itself. Advice mode is an explicit application input, not inferred from prompt wording. Schedule timestamps are UTC epoch milliseconds; natural-language date interpretation is not implemented.
 
 The five implemented test cases prioritize protecting user data and preventing unintended writes:
 

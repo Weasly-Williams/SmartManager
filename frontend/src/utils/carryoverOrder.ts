@@ -2,12 +2,14 @@ import type { RoutineTask } from '../types/routine';
 
 const API = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '');
 
-export async function getCarryoverOrder(tasks: readonly RoutineTask[]): Promise<string[]> {
-  if (!API || tasks.length < 2 || tasks.length > 50) return [];
+export async function getCarryoverOrder(
+  tasks: readonly RoutineTask[], api = API, request: typeof fetch = fetch,
+): Promise<string[]> {
+  if (!api || tasks.length < 2 || tasks.length > 50) return [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7500);
   try {
-    const response = await fetch(API + '/api/assistant/carryover-order', {
+    const response = await request(api + '/api/assistant/carryover-order', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
       body: JSON.stringify({ tasks: tasks.map(({ title, priority }) => ({ title, priority: priority ?? null })) }),
     });

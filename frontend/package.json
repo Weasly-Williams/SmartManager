@@ -24,7 +24,7 @@
     "ios": "expo start --ios",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "test": "node --test scripts/schedule.test.mjs"
+    "test": "node --import tsx --test scripts/schedule.test.mjs scripts/carryover.test.mjs"
   },
   "private": true
 }

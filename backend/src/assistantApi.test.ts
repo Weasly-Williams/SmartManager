@@ -59,7 +59,7 @@ describe('assistant input and schedule policy', () => {
 async function withApi(
   mock: typeof fetch,
   run: (url: string) => Promise<void>,
-  config: { apiKey?: string; accessToken?: string; localDevices?: string; production?: boolean } = { apiKey: 'fake-key', accessToken: token }
+  config: { apiKey?: string; accessToken?: string; localDevices?: string; production?: boolean; model?: string } = { apiKey: 'fake-key', accessToken: token }
 ) {
   const app = express();
   app.use(express.json());
@@ -232,6 +232,131 @@ describe('assistant HTTP, mocked upstream', () => {
     await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : goodResponse(plan), async (url) => {
       for (let i = 0; i < 8; i++) expect((await chat(url)).status).toBe(200);
       expect((await chat(url)).status).toBe(429);
+    });
+  });
+});
+
+describe('Assistant regression coverage for CI', () => {
+  test('accepts the maximum prompt length and rejects an oversized conversation', () => {
+    expect(parsePlanInput({ ...base, prompt: 'a'.repeat(1500) })?.prompt).toHaveLength(1500);
+    const history = Array.from({ length: 9 }, () => ({ role: 'user', text: 'Plan today' }));
+    expect(parsePlanInput({ ...base, history: history.slice(0, 8) })?.history).toHaveLength(8);
+    expect(parsePlanInput({ ...base, history })).toBeNull();
+  });
+
+  test('accepts the seven-day window across a year boundary and rejects longer windows', () => {
+    const payload = { ...base, tasks: [], firstDay: '2026-12-29', lastDay: '2027-01-04' };
+    expect(parsePlanInput(payload)).not.toBeNull();
+    expect(parsePlanInput({ ...payload, lastDay: '2027-01-05' })).toBeNull();
+  });
+
+  test('requires a valid local calendar day and time together', () => {
+    expect(parsePlanInput({ ...base, localDay: day })).toBeNull();
+    expect(parsePlanInput({ ...base, localDay: day, localTime: '24:00' })).toBeNull();
+    expect(parsePlanInput({ ...base, localDay: '2026-12-32', localTime: '09:00' })).toBeNull();
+    expect(parsePlanInput({ ...base, localDay: day, localTime: '09:00' })?.localTime).toBe('09:00');
+  });
+
+  test('rejects moving a task into the past on the same local day', () => {
+    const input = parsePlanInput({ ...base, localDay: day, localTime: '11:01' })!;
+    expect(validatePlan({ ...plan, changes: [move] }, input)).toBeNull();
+    expect(validatePlan({ ...plan, changes: [{ ...move, date: '2026-12-07' }] }, input)?.changes).toHaveLength(1);
+  });
+
+  test('rejects two proposals that overlap each other even in otherwise free time', () => {
+    const input = parsePlanInput({ ...base, tasks: [...base.tasks, { ...base.tasks[0], id: 'extra', start: '15:00', end: '16:00' }] })!;
+    expect(validatePlan({ message: plan.message, changes: [move, { ...move, id: 'extra' }] }, input)).toBeNull();
+  });
+
+  test('honors a configured model and does not cache the health response in clients', async () => {
+    await withApi(async (url, init) => {
+      expect(String(url)).toBe('https://api.openai.com/v1/models/custom-model');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return Response.json({ id: 'custom-model' });
+    }, async (url) => {
+      const result = await fetch(url + '/health', { headers });
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(await result.json()).toEqual({ status: 'ok' });
+    }, { apiKey: 'fake-key', accessToken: token, model: ' custom-model ' });
+  });
+
+  test('fails closed when the moderation response is missing required flags', async () => {
+    let generationCalls = 0;
+    await withApi(async (url) => {
+      if (String(url).endsWith('/moderations')) return Response.json({ results: [{ categories: {} }] });
+      generationCalls++;
+      return goodResponse(plan);
+    }, async (url) => {
+      expect((await chat(url)).status).toBe(503);
+      expect(generationCalls).toBe(0);
+    });
+  });
+
+  test('does not supply any proposed changes when the provider refuses', async () => {
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'Not available' }] }],
+    }), async (url) => {
+      const response = await chat(url);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ changes: [], message: expect.stringContaining('schedule') });
+    });
+  });
+
+  test('returns a generic error instead of exposing malformed provider text', async () => {
+    const providerText = 'diagnostic-marker-not-for-the-client';
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : Response.json({
+      status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: providerText }] }],
+    }), async (url) => {
+      const response = await chat(url);
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain(providerText);
+    });
+  });
+
+  test('handles upstream throttling and releases the request lock', async () => {
+    let calls = 0;
+    await withApi(async (url) => {
+      if (String(url).endsWith('/moderations')) return moderation();
+      return ++calls === 1 ? new Response(null, { status: 429 }) : goodResponse(plan);
+    }, async (url) => {
+      const throttled = await chat(url);
+      expect(throttled.status).toBe(429);
+      expect(await throttled.json()).toMatchObject({ error: expect.stringContaining('busy') });
+      expect(await (await chat(url)).json()).toEqual(plan);
+    });
+  });
+
+  test('blocks concurrent chat and carryover requests while one generation is running', async () => {
+    let signalStarted!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    await withApi(async (url) => {
+      if (String(url).endsWith('/moderations')) return moderation();
+      signalStarted();
+      await gate;
+      return goodResponse(plan);
+    }, async (url) => {
+      const pending = chat(url);
+      try {
+        await Promise.race([started, pending.then(() => { throw new Error('Chat ended before generation started.'); })]);
+        const response = await fetch(url + '/carryover-order', { method: 'POST', headers,
+          body: JSON.stringify({ tasks: [{ title: 'Laundry', priority: null }, { title: 'Read', priority: 'medium' }] }),
+        });
+        expect(response.status).toBe(429);
+        expect(response.headers.get('retry-after')).toBe('15');
+      } finally {
+        finish();
+        await pending;
+      }
+    });
+  });
+
+  test('returns supportive advice without inventing a calendar mutation', async () => {
+    const advice = { message: 'Take a short break and choose one manageable step.', changes: [], organizeToday: false };
+    await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : goodResponse(advice), async (url) => {
+      expect(await (await chat(url, { ...base, prompt: 'I am overwhelmed and only want advice, no schedule changes.' })).json())
+        .toEqual({ message: advice.message, changes: [] });
     });
   });
 });

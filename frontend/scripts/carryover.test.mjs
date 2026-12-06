@@ -1,3 +1,4 @@
+import { getCarryoverOrder } from '../src/utils/carryoverOrder.ts';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planCarryover, yesterdayLeftovers } from '../src/utils/carryover.ts';
@@ -48,4 +49,45 @@ describe('yesterday’s leftover tasks', () => {
     const result = planCarryover(tasks, ['later', 'first'], today, { bedtime: '09:00', wakeTime: '16:00' });
     assert.deepEqual(result.next.map((t) => t.timeStart), ['16:30', '16:00']);
   });
+});
+
+test('a confirmed carryover moves each chosen ID only once and never moves an older task', () => {
+  const tasks = [task('selected'), task('older', '2026-12-05'), task('already-today', '2026-12-07')];
+  const result = planCarryover(tasks, ['selected', 'selected', 'older', 'already-today'], today, sleep);
+  assert.equal(result.moved, 1);
+  assert.equal(result.next[0].date, '2026-12-07');
+  assert.equal(result.next[1], tasks[1]);
+  assert.equal(result.next[2], tasks[2]);
+});
+
+test('archived tasks do not reserve time for carryover', () => {
+  const tasks = [task('move'), task('archived', '2026-12-07', { archived: true, timeStart: '09:15', timeEnd: '10:15' })];
+  assert.equal(planCarryover(tasks, ['move'], today, sleep).next[0].timeStart, '09:15');
+});
+
+test('ordering sends only titles and priority and maps model indexes back to selected IDs', async () => {
+  const selected = [task('a'), task('b', undefined, { priority: 'high' })];
+  const request = async (url, init) => {
+    assert.equal(url, 'http://test.invalid/api/assistant/carryover-order');
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(init.body), { tasks: [{ title: 'a', priority: null }, { title: 'b', priority: 'high' }] });
+    return Response.json({ order: [1, 0] });
+  };
+  assert.deepEqual(await getCarryoverOrder(selected, 'http://test.invalid', request), ['b', 'a']);
+});
+
+test('invalid AI order and a network error both fall back to local ordering', async () => {
+  const selected = [task('a'), task('b')];
+  for (const order of [[0, 0], [0, 2], [0], ['0', 1]]) {
+    assert.deepEqual(await getCarryoverOrder(selected, 'http://test.invalid', async () => Response.json({ order })), []);
+  }
+  assert.deepEqual(await getCarryoverOrder(selected, 'http://test.invalid', async () => { throw new Error('offline'); }), []);
+});
+
+test('a single timed leftover or an unset URL does not call the provider', async () => {
+  let calls = 0;
+  const request = async () => { calls++; return Response.json({ order: [] }); };
+  assert.deepEqual(await getCarryoverOrder([task('a')], 'http://test.invalid', request), []);
+  assert.deepEqual(await getCarryoverOrder([task('a'), task('b')], '', request), []);
+  assert.equal(calls, 0);
 });
