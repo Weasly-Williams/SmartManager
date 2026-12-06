@@ -1,0 +1,322 @@
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { COLORS } from '../theme/colors';
+import type { RoutineTask } from '../types/routine';
+import { MAX_TITLE_LENGTH, formatTimeRange } from '../utils/schedule';
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  PencilIcon,
+  TrashIcon,
+} from './Icons';
+
+interface RoutineListViewProps {
+  tasks: readonly RoutineTask[];
+  onToggle: (id: string) => void;
+  onEditTitle: (id: string, title: string) => void;
+  onMove: (id: string, direction: -1 | 1) => void;
+  onDelete: (id: string) => void;
+}
+
+export function RoutineListView({
+  tasks,
+  onToggle,
+  onEditTitle,
+  onMove,
+  onDelete,
+}: RoutineListViewProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState('');
+
+  if (tasks.length === 0) {
+    return <Text style={styles.empty}>No tasks for this day.</Text>;
+  }
+
+  function startEditing(task: RoutineTask) {
+    setEditingId(task.id);
+    setDraftTitle(task.title);
+  }
+
+  function cancelEditing() {
+    setEditingId(null);
+    setDraftTitle('');
+  }
+
+  function submitEdit(taskId: string) {
+    const trimmed = draftTitle.trim();
+    if (!trimmed) return;
+    onEditTitle(taskId, trimmed);
+    setEditingId(null);
+    setDraftTitle('');
+  }
+
+  return (
+    <View style={styles.list}>
+      {tasks.map((task, index) => {
+        const isEditing = editingId === task.id;
+        const timeRange = formatTimeRange(task.timeStart, task.timeEnd);
+        const isFirst = index === 0;
+        const isLast = index === tasks.length - 1;
+
+        return (
+          <View
+            key={task.id}
+            style={[styles.item, index === 0 && styles.itemFirst]}
+          >
+            <Text style={styles.number}>{index + 1}.</Text>
+
+            {isEditing ? (
+              <View style={styles.editContainer}>
+                <TextInput
+                  value={draftTitle}
+                  onChangeText={setDraftTitle}
+                  maxLength={MAX_TITLE_LENGTH}
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={() => submitEdit(task.id)}
+                  accessibilityLabel={`Edit ${task.title}`}
+                  style={styles.editInput}
+                />
+                <View style={styles.editActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.saveBtn}
+                    onPress={() => submitEdit(task.id)}
+                  >
+                    <Text style={styles.saveBtnText}>Save</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.cancelBtn}
+                    onPress={cancelEditing}
+                  >
+                    <Text style={styles.cancelBtnText}>Cancel</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: task.completed }}
+                  accessibilityLabel={`Toggle ${task.title}`}
+                  style={styles.mainTouchable}
+                  onPress={() => onToggle(task.id)}
+                >
+                  <View style={[styles.checkbox, task.completed && styles.checkboxChecked]}>
+                    {task.completed ? <CheckIcon /> : null}
+                  </View>
+                  <View style={styles.textWrap}>
+                    <Text style={[styles.title, task.completed && styles.titleDone]}>
+                      {task.title}
+                    </Text>
+                    {timeRange ? (
+                      <View style={styles.timeBadge}>
+                        <Text style={styles.timeBadgeText}>{timeRange}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${task.title}`}
+                  style={({ pressed }) => [styles.iconActionBtn, pressed && styles.iconPressed]}
+                  onPress={() => startEditing(task)}
+                >
+                  <PencilIcon />
+                </Pressable>
+
+                <View style={styles.rankActions}>
+                  <Pressable
+                    disabled={isFirst}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${task.title} up`}
+                    style={[styles.rankBtn, isFirst && styles.rankBtnDisabled]}
+                    onPress={() => onMove(task.id, -1)}
+                  >
+                    <ChevronUpIcon />
+                  </Pressable>
+                  <Pressable
+                    disabled={isLast}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${task.title} down`}
+                    style={[styles.rankBtn, isLast && styles.rankBtnDisabled]}
+                    onPress={() => onMove(task.id, 1)}
+                  >
+                    <ChevronDownIcon />
+                  </Pressable>
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${task.title}`}
+                  style={({ pressed }) => [styles.deleteBtn, pressed && styles.deletePressed]}
+                  onPress={() => onDelete(task.id)}
+                >
+                  <TrashIcon />
+                </Pressable>
+              </>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  list: {
+    marginTop: 4,
+  },
+  item: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.line,
+  },
+  itemFirst: {
+    borderTopWidth: 0,
+  },
+  number: {
+    width: 24,
+    textAlign: 'center',
+    color: COLORS.muted,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  mainTouchable: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
+  },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: COLORS.muted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.white,
+  },
+  checkboxChecked: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  textWrap: {
+    flex: 1,
+    gap: 4,
+    minWidth: 0,
+  },
+  title: {
+    fontSize: 14,
+    color: COLORS.ink,
+    lineHeight: 19,
+  },
+  titleDone: {
+    color: COLORS.muted,
+    textDecorationLine: 'line-through',
+  },
+  timeBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.accentTint,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  timeBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.accent,
+  },
+  editContainer: {
+    flex: 1,
+    gap: 8,
+  },
+  editInput: {
+    height: 38,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    fontSize: 14,
+    color: COLORS.ink,
+    backgroundColor: COLORS.white,
+  },
+  editActions: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  saveBtn: {
+    backgroundColor: COLORS.accent,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  saveBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  cancelBtn: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  cancelBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.ink,
+  },
+  iconActionBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconPressed: {
+    backgroundColor: COLORS.surfaceHover,
+  },
+  rankActions: {
+    gap: 2,
+  },
+  rankBtn: {
+    width: 28,
+    height: 24,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 7,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rankBtnDisabled: {
+    opacity: 0.35,
+  },
+  deleteBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deletePressed: {
+    backgroundColor: COLORS.errorTint,
+  },
+  empty: {
+    color: COLORS.muted,
+    fontSize: 13,
+    marginTop: 12,
+  },
+});
