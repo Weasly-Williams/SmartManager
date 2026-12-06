@@ -400,8 +400,8 @@ export function buildTimelineBlocks(
   dayTasks: readonly RoutineTask[],
   period: TimelinePeriod = FULL_DAY_PERIOD
 ): TimelineBlock[] {
-  const periodStart = period.startHour * 60;
-  const periodEnd = period.endHour * 60;
+  const periodStart = Math.round(period.startHour * 60);
+  const periodEnd = Math.round(period.endHour * 60);
 
   const intervals: RawInterval[] = [];
   for (const task of dayTasks) {
@@ -478,4 +478,44 @@ export function buildTimelineBlocks(
   }
 
   return blocks;
+}
+
+export interface SleepSchedule {
+  bedtime: string;
+  wakeTime: string;
+}
+
+export const DEFAULT_SLEEP_SCHEDULE: SleepSchedule = { bedtime: '23:00', wakeTime: '07:00' };
+export const CALENDAR_DENSITIES = ['Compact', 'Standard', 'Expanded'] as const;
+export type CalendarDensity = (typeof CALENDAR_DENSITIES)[number];
+
+export const CALENDAR_HOUR_HEIGHTS: Record<CalendarDensity, number> = {
+  Compact: 48,
+  Standard: 60,
+  Expanded: 90,
+};
+
+export function sleepDurationMinutes({ bedtime, wakeTime }: SleepSchedule): number | null {
+  const start = parseTimeMinutes(bedtime);
+  const end = parseTimeMinutes(wakeTime);
+  if (start === null || end === null || start === end) return null;
+  return (end - start + 1440) % 1440;
+}
+
+export function sleepSpansForDay(schedule: SleepSchedule): { start: number; end: number }[] {
+  const start = parseTimeMinutes(schedule.bedtime);
+  const end = parseTimeMinutes(schedule.wakeTime);
+  if (start === null || end === null || start === end) return [];
+  if (start < end) return [{ start, end }];
+  return [...(end > 0 ? [{ start: 0, end }] : []), { start, end: 1440 }];
+}
+
+export function calendarSlotsFrom(start: number): { start: number; end: number }[] {
+  const slots: { start: number; end: number }[] = [];
+  for (let cursor = Math.max(0, Math.floor(start)); cursor < 1440;) {
+    const end = Math.min(1440, (Math.floor(cursor / HALF_HOUR_MINUTES) + 1) * HALF_HOUR_MINUTES);
+    slots.push({ start: cursor, end });
+    cursor = end;
+  }
+  return slots;
 }

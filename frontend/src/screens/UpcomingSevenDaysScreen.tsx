@@ -466,6 +466,7 @@ export function UpcomingSevenDaysScreen() {
                 />
               ) : (
                 <TimelineView
+                  dayKey={selectedKey}
                   tasks={dayTasks}
                   onToggleTask={handleToggleTask}
                   onSelectHalfHourSlot={handlePrefillSlot}

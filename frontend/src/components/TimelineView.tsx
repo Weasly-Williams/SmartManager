@@ -1,85 +1,225 @@
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  DEFAULT_CALENDAR_PREFERENCES,
+  loadCalendarPreferences,
+  saveCalendarPreferences,
+  type CalendarPreferences,
+} from '../storage/calendarPreferences';
 import { COLORS } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import {
+  CALENDAR_DENSITIES,
+  CALENDAR_HOUR_HEIGHTS,
   FULL_DAY_PERIOD,
-  addThirtyMinutes,
   buildTimelineBlocks,
+  calendarSlotsFrom,
   formatHourLabel,
   formatMinutes24,
+  formatTime12,
+  fromTimeParts,
+  parseTimeMinutes,
+  sleepDurationMinutes,
+  sleepSpansForDay,
+  toTimeParts,
 } from '../utils/schedule';
+import { SegmentedTimeInput } from './SegmentedTimeInput';
 
-const HOUR_HEIGHT = 60;
-const HALF_HOUR_HEIGHT = HOUR_HEIGHT / 2;
-const LABEL_WIDTH = 52;
-const HOURS = Array.from(
-  { length: FULL_DAY_PERIOD.endHour - FULL_DAY_PERIOD.startHour },
-  (_, idx) => FULL_DAY_PERIOD.startHour + idx
-);
+const LABEL_WIDTH = 60;
 
 interface TimelineViewProps {
+  dayKey: string;
   tasks: readonly RoutineTask[];
   onToggleTask: (id: string) => void;
   onSelectHalfHourSlot: (timeStart: string, timeEnd: string) => void;
 }
 
 export function TimelineView({
+  dayKey,
   tasks,
   onToggleTask,
   onSelectHalfHourSlot,
 }: TimelineViewProps) {
+  const [preferences, setPreferences] = useState(DEFAULT_CALENDAR_PREFERENCES);
+  const [ready, setReady] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [bedtimeDraft, setBedtimeDraft] = useState(() => toTimeParts(preferences.sleep.bedtime));
+  const [wakeDraft, setWakeDraft] = useState(() => toTimeParts(preferences.sleep.wakeTime));
+  const [message, setMessage] = useState('');
+  const [fullDayKey, setFullDayKey] = useState<string | null>(null);
+  const saving = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    loadCalendarPreferences()
+      .then((saved) => { if (active) setPreferences(saved); })
+      .catch(() => { if (active) setMessage('Could not load your calendar settings.'); })
+      .finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
+  }, []);
+
+  async function updatePreferences(next: CalendarPreferences): Promise<boolean> {
+    if (saving.current) return false;
+    saving.current = true;
+    setIsSaving(true);
+    setMessage('');
+    try {
+      await saveCalendarPreferences(next);
+      setPreferences(next);
+      return true;
+    } catch {
+      setMessage('Could not save your calendar settings. Try again.');
+      return false;
+    } finally {
+      saving.current = false;
+      setIsSaving(false);
+    }
+  }
+
+  function editSleep() {
+    setBedtimeDraft(toTimeParts(preferences.sleep.bedtime));
+    setWakeDraft(toTimeParts(preferences.sleep.wakeTime));
+    setMessage('');
+    setEditing(true);
+  }
+
+  async function saveSleep() {
+    const bedtime = fromTimeParts(bedtimeDraft).value;
+    const wakeTime = fromTimeParts(wakeDraft).value;
+    const next = { bedtime, wakeTime };
+    if (sleepDurationMinutes(next) === null) {
+      setMessage('Enter a valid bedtime and a different wake-up time.');
+      return;
+    }
+    if (await updatePreferences({ ...preferences, sleep: next })) {
+      setFullDayKey(null);
+      setEditing(false);
+    }
+  }
+
+  const { sleep, density } = preferences;
+  const duration = sleepDurationMinutes(sleep) ?? 0;
+  const durationLabel = [Math.floor(duration / 60) ? Math.floor(duration / 60) + 'h' : '', duration % 60 ? duration % 60 + 'm' : ''].filter(Boolean).join(' ');
+  const wakeMinute = parseTimeMinutes(sleep.wakeTime) ?? 0;
+  const fullDay = fullDayKey === dayKey;
+  const startMinute = fullDay ? 0 : wakeMinute;
+  const pixelsPerMinute = CALENDAR_HOUR_HEIGHTS[density] / 60;
   const scheduled = tasks.filter((task) => Boolean(task.timeStart));
   const unscheduled = tasks.filter((task) => !task.timeStart);
-  const blocks = buildTimelineBlocks(scheduled, FULL_DAY_PERIOD);
+  const earlierCount = scheduled.filter((task) => (parseTimeMinutes(task.timeStart) ?? 1440) < wakeMinute).length;
+  const blocks = buildTimelineBlocks(scheduled, { ...FULL_DAY_PERIOD, startHour: startMinute / 60 });
+  const slots = calendarSlotsFrom(startMinute);
 
   return (
     <View style={styles.container}>
+      <View style={styles.sleepCard}>
+        <View style={styles.settingsRow}>
+          <View style={styles.sleepDetails}>
+            <Text style={styles.sleepTitle}>Nightly sleep</Text>
+            <Text style={styles.sleepRange}>{formatTime12(sleep.bedtime)} to {formatTime12(sleep.wakeTime)} · {durationLabel}</Text>
+            <Text style={styles.sleepCaption}>Timeline starts at {formatTime12(sleep.wakeTime)}</Text>
+          </View>
+          {!editing && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Edit sleep schedule"
+              disabled={!ready || isSaving}
+              style={styles.sleepButton}
+              onPress={editSleep}
+            >
+              <Text style={styles.sleepButtonText}>Edit</Text>
+            </Pressable>
+          )}
+        </View>
+        {editing && (
+          <>
+            <View style={styles.sleepInput}><SegmentedTimeInput label="Bedtime" parts={bedtimeDraft} onChange={setBedtimeDraft} accessibilityPrefix="Bedtime" /></View>
+            <View style={styles.sleepInput}><SegmentedTimeInput label="Wake-up" parts={wakeDraft} onChange={setWakeDraft} accessibilityPrefix="Wake-up time" onSubmit={saveSleep} /></View>
+            <View style={styles.editActions}>
+              <Pressable accessibilityRole="button" disabled={isSaving} style={styles.sleepButton} onPress={() => { setMessage(''); setEditing(false); }}>
+                <Text style={styles.sleepButtonText}>Cancel</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={isSaving} style={[styles.sleepButton, styles.saveButton]} onPress={saveSleep}>
+                <Text style={[styles.sleepButtonText, styles.saveButtonText]}>Save sleep</Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+        {!!message && <Text accessibilityLiveRegion="polite" style={styles.settingsError}>{message}</Text>}
+      </View>
+
+      <Text style={styles.densityLabel}>Calendar spacing</Text>
+      <View style={styles.densityGroup}>
+        {CALENDAR_DENSITIES.map((option) => (
+          <Pressable
+            key={option}
+            accessibilityRole="button"
+            accessibilityState={{ selected: density === option, disabled: !ready || isSaving }}
+            disabled={!ready || isSaving}
+            style={[styles.densityButton, density === option && styles.densityButtonSelected]}
+            onPress={() => { if (density !== option) void updatePreferences({ ...preferences, density: option }); }}
+          >
+            <Text style={[styles.densityButtonText, density === option && styles.densityTextSelected]}>{option}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {wakeMinute > 0 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: fullDay }}
+          style={styles.earlierButton}
+          onPress={() => setFullDayKey(fullDay ? null : dayKey)}
+        >
+          <Text style={styles.sleepButtonText}>{fullDay ? 'Start at wake-up again' : earlierCount > 0 ? 'Show earlier hours (' + earlierCount + (earlierCount === 1 ? ' task)' : ' tasks)') : 'Show earlier hours'}</Text>
+        </Pressable>
+      )}
+
       <View style={styles.column}>
-        <View style={styles.hoursContainer}>
-          {HOURS.map((hour, index) => {
-            const topSlotStart = formatMinutes24(hour * 60);
-            const halfSlotStart = formatMinutes24(hour * 60 + 30);
+        <View style={[styles.hoursContainer, { height: (1440 - startMinute) * pixelsPerMinute }]}>
+          {slots.map((slot, index) => {
+            const timeStart = formatMinutes24(slot.start);
+            const label = slot.start % 60 === 0 ? formatHourLabel(slot.start / 60) : formatTime12(timeStart);
+            const labelVisible = index === 0 || slot.start % 60 === 0;
 
             return (
               <View
-                key={hour}
-                style={[styles.hourRow, index === 0 && styles.hourRowFirst]}
+                key={slot.start}
+                style={[styles.hourRow, { height: (slot.end - slot.start) * pixelsPerMinute }]}
               >
-                <Text style={styles.hourLabel}>{formatHourLabel(hour)}</Text>
-                <View style={styles.hourTrack}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Schedule starting at ${formatHourLabel(hour)}`}
-                    style={({ pressed }) => [
-                      styles.halfHourSlot,
-                      pressed && styles.halfHourPressed,
-                    ]}
-                    onPress={() =>
-                      onSelectHalfHourSlot(topSlotStart, addThirtyMinutes(topSlotStart))
-                    }
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Schedule starting at ${hour % 12 || 12}:30 ${hour >= 12 ? 'PM' : 'AM'}`}
-                    style={({ pressed }) => [
-                      styles.halfHourSlot,
-                      styles.halfHourDivider,
-                      pressed && styles.halfHourPressed,
-                    ]}
-                    onPress={() =>
-                      onSelectHalfHourSlot(halfSlotStart, addThirtyMinutes(halfSlotStart))
-                    }
-                  />
+                <View style={styles.hourLabelWidth}>
+                  {labelVisible && <Text numberOfLines={1} style={styles.hourLabel}>{label}</Text>}
                 </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={'Schedule starting at ' + label}
+                  style={({ pressed }) => [
+                    styles.halfHourSlot,
+                    index > 0 && (labelVisible ? styles.hourDivider : styles.halfHourDivider),
+                    pressed && styles.halfHourPressed,
+                  ]}
+                  onPress={() => onSelectHalfHourSlot(timeStart, slot.end < 1440 ? formatMinutes24(slot.end) : '')}
+                />
               </View>
             );
           })}
-
+          <View pointerEvents="none" style={styles.sleepOverlay}>
+            {sleepSpansForDay(sleep).filter((span) => span.end > startMinute).map((span) => {
+              const visibleStart = Math.max(span.start, startMinute);
+              const height = (span.end - visibleStart) * pixelsPerMinute;
+              return (
+                <View key={span.start} style={[styles.sleepBand, { top: (visibleStart - startMinute) * pixelsPerMinute, height }]}>
+                  {height >= 22 && <Text style={styles.sleepBandText}>Sleep</Text>}
+                </View>
+              );
+            })}
+          </View>
           <View pointerEvents="box-none" style={styles.blocksOverlay}>
             {blocks.map((block) => {
               const leftPct = (block.laneIndex / block.laneCount) * 100;
               const widthPct = 100 / block.laneCount;
-              const isCompactRow = block.durationMinutes < 45 && block.laneCount === 1;
+              const blockHeight = block.durationMinutes * pixelsPerMinute;
+              const isCompactRow = blockHeight < 45 && block.laneCount === 1;
 
               return (
                 <View
@@ -88,8 +228,8 @@ export function TimelineView({
                   style={[
                     styles.blockWrapper,
                     {
-                      top: block.topMinutes,
-                      height: block.durationMinutes,
+                      top: block.topMinutes * pixelsPerMinute,
+                      height: blockHeight,
                       left: `${leftPct}%`,
                       width: `${widthPct}%`,
                     },
@@ -102,6 +242,7 @@ export function TimelineView({
                     style={[
                       styles.block,
                       isCompactRow && styles.blockCompactRow,
+                      blockHeight < 26 && styles.tinyBlock,
                       block.task.completed && styles.blockDone,
                     ]}
                   >
@@ -115,9 +256,9 @@ export function TimelineView({
                     >
                       {block.task.title}
                     </Text>
-                    <Text numberOfLines={1} style={styles.blockTime}>
+                    {blockHeight >= 26 && <Text numberOfLines={1} style={styles.blockTime}>
                       {block.timeLabel}
-                    </Text>
+                    </Text>}
                   </Pressable>
                 </View>
               );
@@ -159,6 +300,43 @@ const styles = StyleSheet.create({
   container: {
     marginTop: 14,
   },
+
+  sleepCard: {
+    marginBottom: 12, padding: 12, borderRadius: 12,
+    backgroundColor: '#eef1fa', borderWidth: 1, borderColor: '#dce3f4',
+  },
+  settingsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sleepDetails: { flex: 1 },
+  sleepTitle: { fontSize: 13, fontWeight: '800', color: '#283457' },
+  sleepRange: { marginTop: 3, fontSize: 13, fontWeight: '700', color: '#35456e' },
+  sleepCaption: { marginTop: 3, fontSize: 11, color: '#4d5a7b' },
+  sleepButton: {
+    minHeight: 44, paddingHorizontal: 10, borderRadius: 8, justifyContent: 'center',
+    alignItems: 'center', backgroundColor: '#ffffff',
+  },
+  sleepButtonText: { color: '#35456e', fontWeight: '700', fontSize: 12 },
+  sleepInput: { height: 44, backgroundColor: '#ffffff', borderRadius: 8, marginTop: 8, overflow: 'hidden' },
+  editActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 },
+  saveButton: { backgroundColor: '#35456e' },
+  saveButtonText: { color: COLORS.white },
+  settingsError: { marginTop: 8, color: COLORS.error, fontSize: 12 },
+  densityLabel: { marginBottom: 5, fontSize: 12, fontWeight: '700', color: COLORS.ink },
+  densityGroup: {
+    flexDirection: 'row', gap: 3, borderRadius: 10, padding: 3, marginBottom: 8,
+    backgroundColor: COLORS.surfaceHover,
+  },
+  densityButton: { flex: 1, minHeight: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  densityButtonSelected: { backgroundColor: '#35456e' },
+  densityButtonText: { color: '#35456e', fontSize: 12, fontWeight: '700' },
+  densityTextSelected: { color: COLORS.white },
+  earlierButton: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', marginBottom: 2 },
+  sleepOverlay: { position: 'absolute', top: 0, bottom: 0, left: LABEL_WIDTH, right: 0, zIndex: 1 },
+  sleepBand: {
+    position: 'absolute', left: 0, right: 0, paddingHorizontal: 8,
+    backgroundColor: 'rgba(180, 194, 231, 0.37)', borderLeftWidth: 3, borderLeftColor: '#8999c3',
+    justifyContent: 'center',
+  },
+  sleepBandText: { fontSize: 11, fontWeight: '700', color: '#35456e' },
   column: {
     borderWidth: 1,
     borderColor: COLORS.line,
@@ -166,35 +344,16 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: COLORS.white,
   },
-  hoursContainer: {
-    position: 'relative',
-    height: HOUR_HEIGHT * HOURS.length,
-  },
-  hourRow: {
-    height: HOUR_HEIGHT,
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    borderTopColor: COLORS.line,
-  },
-  hourRowFirst: {
-    borderTopWidth: 0,
-  },
+  hoursContainer: { position: 'relative' },
+  hourRow: { flexDirection: 'row' },
+  hourLabelWidth: { width: LABEL_WIDTH },
   hourLabel: {
-    width: LABEL_WIDTH,
-    fontSize: 11,
-    fontWeight: '700',
-    color: COLORS.muted,
-    paddingTop: 5,
-    paddingRight: 8,
-    textAlign: 'right',
+    fontSize: 10, fontWeight: '700', color: COLORS.muted,
+    paddingTop: 2, paddingRight: 5, textAlign: 'right',
   },
-  hourTrack: {
-    flex: 1,
-    height: HOUR_HEIGHT,
-  },
-  halfHourSlot: {
-    height: HALF_HOUR_HEIGHT,
-  },
+  halfHourSlot: { flex: 1 },
+  hourDivider: { borderTopWidth: 1, borderTopColor: COLORS.line },
+  tinyBlock: { paddingVertical: 0, paddingHorizontal: 5 },
   halfHourDivider: {
     borderTopWidth: 1,
     borderTopColor: COLORS.halfHourLine,

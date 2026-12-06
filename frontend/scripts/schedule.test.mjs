@@ -3,6 +3,10 @@ import { describe, test } from 'node:test';
 import {
   EMPTY_TIME_PARTS,
   FULL_DAY_PERIOD,
+  CALENDAR_HOUR_HEIGHTS,
+  calendarSlotsFrom,
+  sleepDurationMinutes,
+  sleepSpansForDay,
   HALF_HOUR_SLOTS,
   addDays,
   addThirtyMinutes,
@@ -197,4 +201,31 @@ describe('7-day upcoming view & half-hour schedule utilities', () => {
     const jan30 = normalizeNoon(new Date(2026, 0, 30));
     assert.equal(dateKey(addDays(jan30, 7)), '2026-02-06');
   });
+});
+
+// Sleep settings use wall-clock minutes, not dates, so they wrap through midnight.
+test('sleep spans and duration support overnight, midnight and daytime schedules', () => {
+  const overnight = { bedtime: '23:15', wakeTime: '07:45' };
+  assert.equal(sleepDurationMinutes(overnight), 510);
+  assert.deepEqual(sleepSpansForDay(overnight), [{ start: 0, end: 465 }, { start: 1395, end: 1440 }]);
+  assert.equal(sleepDurationMinutes({ bedtime: '22:00', wakeTime: '00:00' }), 120);
+  assert.equal(sleepDurationMinutes({ bedtime: '07:00', wakeTime: '07:00' }), null);
+  assert.deepEqual(sleepSpansForDay({ bedtime: '08:00', wakeTime: '15:15' }), [{ start: 480, end: 915 }]);
+});
+
+test('timeline starts at exact wake time without losing the regular half-hour grid', () => {
+  const slots = calendarSlotsFrom(435);
+  assert.deepEqual(slots.slice(0, 2), [{ start: 435, end: 450 }, { start: 450, end: 480 }]);
+  assert.deepEqual(slots.at(-1), { start: 1410, end: 1440 });
+  assert.equal(calendarSlotsFrom(0).length, 48);
+  assert.ok(CALENDAR_HOUR_HEIGHTS.Compact < CALENDAR_HOUR_HEIGHTS.Standard);
+  assert.ok(CALENDAR_HOUR_HEIGHTS.Standard < CALENDAR_HOUR_HEIGHTS.Expanded);
+});
+
+test('tasks crossing wake time are clipped, not lost; earlier tasks remain in full day', () => {
+  const makeTask = (id, timeStart, timeEnd) => ({ id, title: id, timeStart, timeEnd, date: '2026-12-06', completed: false, createdAt: '2026-12-06T00:00:00Z', rank: 0 });
+  const tasks = [makeTask('early', '05:30', '06:00'), makeTask('overlap', '07:00', '08:00')];
+  const blocks = buildTimelineBlocks(tasks, { ...FULL_DAY_PERIOD, startHour: 437 / 60 });
+  assert.deepEqual(blocks.map(({task, topMinutes, durationMinutes}) => [task.id, topMinutes, durationMinutes]), [['overlap', 0, 43]]);
+  assert.equal(buildTimelineBlocks(tasks).length, 2);
 });
