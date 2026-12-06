@@ -480,6 +480,15 @@ export function buildTimelineBlocks(
   return blocks;
 }
 
+export const MIN_CALENDAR_HOUR_HEIGHT = 36;
+export const MAX_CALENDAR_HOUR_HEIGHT = 140;
+
+export function calendarHourHeight(base: number, scale = 1): number {
+  const height = Number.isFinite(base) ? base : CALENDAR_HOUR_HEIGHTS.Standard;
+  const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return Math.round(Math.max(MIN_CALENDAR_HOUR_HEIGHT, Math.min(MAX_CALENDAR_HOUR_HEIGHT, height * factor)));
+}
+
 export interface SleepSchedule {
   bedtime: string;
   wakeTime: string;

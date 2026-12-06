@@ -5,6 +5,7 @@ import {
   FULL_DAY_PERIOD,
   CALENDAR_HOUR_HEIGHTS,
   calendarSlotsFrom,
+  calendarHourHeight,
   sleepDurationMinutes,
   sleepSpansForDay,
   HALF_HOUR_SLOTS,
@@ -228,4 +229,12 @@ test('tasks crossing wake time are clipped, not lost; earlier tasks remain in fu
   const blocks = buildTimelineBlocks(tasks, { ...FULL_DAY_PERIOD, startHour: 437 / 60 });
   assert.deepEqual(blocks.map(({task, topMinutes, durationMinutes}) => [task.id, topMinutes, durationMinutes]), [['overlap', 0, 43]]);
   assert.equal(buildTimelineBlocks(tasks).length, 2);
+});
+
+test('pinch spacing is continuous, bounded, and ignores invalid input', () => {
+  assert.equal(calendarHourHeight(60, 1.28), 77);
+  assert.equal(calendarHourHeight(90, 0.8), 72);
+  assert.equal(calendarHourHeight(60, 0.1), 36);
+  assert.equal(calendarHourHeight(90, 3), 140);
+  assert.equal(calendarHourHeight(NaN, NaN), 60);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,7 +16,9 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ListIcon,
+  PlusIcon,
 } from '../components/Icons';
+import { AssistantChat } from '../components/AssistantChat';
 import { RoutineListView } from '../components/RoutineListView';
 import { SegmentedTimeInput } from '../components/SegmentedTimeInput';
 import { TimelineView } from '../components/TimelineView';
@@ -33,7 +36,6 @@ import {
   formatDatePart,
   formatRangeLabel,
   formatSelectedDayHeading,
-  formatTime12,
   fromTimeParts,
   getUpcomingDays,
   normalizeNoon,
@@ -55,9 +57,12 @@ export function UpcomingSevenDaysScreen() {
   const [selectedDate, setSelectedDate] = useState<Date>(() => normalizeNoon(new Date()));
   const [routines, setRoutines] = useState<RoutineTask[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>('calendar');
+  const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [titleInput, setTitleInput] = useState('');
+  const [hasTime, setHasTime] = useState(false);
   const [timeStartParts, setTimeStartParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [timeEndParts, setTimeEndParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
   const [feedback, setFeedback] = useState<StatusFeedback | null>({
@@ -111,52 +116,39 @@ export function UpcomingSevenDaysScreen() {
   const upcomingDays = useMemo(() => getUpcomingDays(weekStart, WEEK_LENGTH), [weekStart]);
   const selectedKey = dateKey(selectedDate);
   const dayTasks = useMemo(() => sortDayTasks(routines, selectedKey), [routines, selectedKey]);
-  const completedCount = useMemo(
-    () => dayTasks.filter((task) => task.completed).length,
-    [dayTasks]
-  );
   const isShowingTodayWindow = sameDay(weekStart, today) && sameDay(selectedDate, today);
 
   function handleAddTask() {
     if (!loaded) {
-      setFeedback({ text: 'Wait for tasks to finish loading.', isError: true });
+      setFormError('Wait for tasks to finish loading.');
       return;
     }
     if (routines.length >= MAX_ROUTINES) {
-      setFeedback({
-        text: `The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`,
-        isError: true,
-      });
+      setFormError(`The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`);
       return;
     }
 
     const trimmedTitle = titleInput.trim();
     if (!trimmedTitle) {
-      setFeedback({ text: 'Enter a task title first.', isError: true });
+      setFormError('Enter a task title first.');
       return;
     }
 
-    const startResult = fromTimeParts(timeStartParts);
+    const startResult = fromTimeParts(hasTime ? timeStartParts : EMPTY_TIME_PARTS);
     if (!startResult.complete) {
-      setFeedback({
-        text: 'Finish entering the From time (hour 1–12, minute 00–59, AM/PM).',
-        isError: true,
-      });
+      setFormError('Finish entering the From time (hour 1–12, minute 00–59, AM/PM).');
       return;
     }
 
-    const endResult = fromTimeParts(timeEndParts);
+    const endResult = fromTimeParts(hasTime ? timeEndParts : EMPTY_TIME_PARTS);
     if (!endResult.complete) {
-      setFeedback({
-        text: 'Finish entering the To time (hour 1–12, minute 00–59, AM/PM).',
-        isError: true,
-      });
+      setFormError('Finish entering the To time (hour 1–12, minute 00–59, AM/PM).');
       return;
     }
 
     const timeValidationError = validateTimeRange(startResult.value, endResult.value);
     if (timeValidationError) {
-      setFeedback({ text: timeValidationError, isError: true });
+      setFormError(timeValidationError);
       return;
     }
 
@@ -173,9 +165,7 @@ export function UpcomingSevenDaysScreen() {
     };
 
     persistNextRoutines((current) => [...current, newTask]);
-    setTitleInput('');
-    setTimeStartParts(EMPTY_TIME_PARTS);
-    setTimeEndParts(EMPTY_TIME_PARTS);
+    closeAddTask();
     setFeedback({ text: 'Task added.', isError: false });
   }
 
@@ -185,7 +175,7 @@ export function UpcomingSevenDaysScreen() {
         task.id === id ? { ...task, completed: !task.completed } : task
       )
     );
-    setFeedback({ text: 'Task updated.', isError: false });
+    setFeedback((current) => current?.isError ? current : null);
   }
 
   function handleEditTitle(id: string, nextTitle: string) {
@@ -229,24 +219,20 @@ export function UpcomingSevenDaysScreen() {
     setTimeEndParts(EMPTY_TIME_PARTS);
   }
 
-  function handlePrefillSlot(slotStart: string, slotEnd: string) {
-    setTimeStartParts(toTimeParts(slotStart));
-    setTimeEndParts(slotEnd ? toTimeParts(slotEnd) : EMPTY_TIME_PARTS);
-    setFeedback({
-      text: `Prefilled ${formatTime12(slotStart)}${slotEnd ? ` – ${formatTime12(slotEnd)}` : ''}. Enter a task title to add.`,
-      isError: false,
-    });
-    titleInputRef.current?.focus();
+  function closeAddTask() {
+    setIsAddTaskOpen(false);
+    setTitleInput('');
+    handleClearTimes();
+    setHasTime(false);
+    setFormError(null);
   }
 
-  const hasAnyTimeInput = Boolean(
-    timeStartParts.hour ||
-      timeStartParts.minute ||
-      timeStartParts.meridiem ||
-      timeEndParts.hour ||
-      timeEndParts.minute ||
-      timeEndParts.meridiem
-  );
+  function handlePrefillSlot(slotStart: string, slotEnd: string) {
+    setHasTime(true);
+    setTimeStartParts(toTimeParts(slotStart));
+    setTimeEndParts(slotEnd ? toTimeParts(slotEnd) : EMPTY_TIME_PARTS);
+    setIsAddTaskOpen(true);
+  }
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -254,138 +240,205 @@ export function UpcomingSevenDaysScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.calendarCard}>
-            <View style={styles.toolbar}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Previous seven days"
-                style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-                onPress={() => handleShiftWeek(-WEEK_LENGTH)}
-              >
-                <ChevronLeftIcon />
-              </Pressable>
+        {viewMode !== 'assistant' && <View style={styles.calendarCard}>
+          <View style={styles.toolbar}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Previous seven days"
+              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+              onPress={() => handleShiftWeek(-WEEK_LENGTH)}
+            >
+              <ChevronLeftIcon />
+            </Pressable>
 
-              <Text style={styles.rangeLabel}>{formatRangeLabel(weekStart)}</Text>
+            <Text style={styles.rangeLabel}>{formatRangeLabel(weekStart)}</Text>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Next seven days"
-                style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-                onPress={() => handleShiftWeek(WEEK_LENGTH)}
-              >
-                <ChevronRightIcon />
-              </Pressable>
-            </View>
-
-            <View style={styles.todayRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Jump to today"
-                disabled={isShowingTodayWindow}
-                style={({ pressed }) => [
-                  styles.todayBtn,
-                  isShowingTodayWindow && styles.todayBtnActive,
-                  pressed && !isShowingTodayWindow && styles.pressed,
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Next seven days"
+              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+              onPress={() => handleShiftWeek(WEEK_LENGTH)}
+            >
+              <ChevronRightIcon />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Jump to today"
+              disabled={isShowingTodayWindow}
+              style={({ pressed }) => [
+                styles.todayBtn,
+                isShowingTodayWindow && styles.todayBtnActive,
+                pressed && !isShowingTodayWindow && styles.pressed,
+              ]}
+              onPress={handleJumpToToday}
+            >
+              <Text
+                style={[
+                  styles.todayBtnText,
+                  isShowingTodayWindow && styles.todayBtnTextActive,
                 ]}
-                onPress={handleJumpToToday}
               >
-                <Text
-                  style={[
-                    styles.todayBtnText,
-                    isShowingTodayWindow && styles.todayBtnTextActive,
-                  ]}
-                >
-                  Today
-                </Text>
-              </Pressable>
-            </View>
+                Today
+              </Text>
+            </Pressable>
+          </View>
 
-            <View style={styles.daysGrid}>
-              {upcomingDays.map((day) => {
-                const key = dateKey(day);
-                const dayItems = routines.filter((item) => item.date === key);
-                const doneCount = dayItems.filter((item) => item.completed).length;
-                const isSelected = sameDay(day, selectedDate);
-                const isToday = sameDay(day, today);
-                const weekday = formatDatePart(day, { weekday: 'short' });
+          <View style={styles.daysGrid}>
+            {upcomingDays.map((day) => {
+              const key = dateKey(day);
+              const dayItems = routines.filter((item) => item.date === key);
+              const doneCount = dayItems.filter((item) => item.completed).length;
+              const allDone = dayItems.length > 0 && doneCount === dayItems.length;
+              const isSelected = sameDay(day, selectedDate);
+              const isToday = sameDay(day, today);
+              const weekday = formatDatePart(day, { weekday: 'short' });
 
-                return (
-                  <Pressable
-                    key={key}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={`${formatDatePart(day, {
-                      weekday: 'long',
-                      month: 'long',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}, ${doneCount} of ${dayItems.length} tasks complete${isToday ? ', today' : ''}`}
-                    style={({ pressed }) => [
-                      styles.dayCard,
-                      isSelected && styles.dayCardSelected,
-                      !isSelected && isToday && styles.dayCardTodayOutline,
-                      pressed && styles.pressed,
-                    ]}
-                    onPress={() => setSelectedDate(day)}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.weekday, isSelected && styles.selectedTextSoft]}
-                    >
-                      {weekday}
-                    </Text>
-                    <Text style={[styles.dateNumber, isSelected && styles.selectedText]}>
-                      {day.getDate()}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.dayBottom, isSelected && styles.selectedTextSoft]}
-                    >
-                      {doneCount}/{dayItems.length}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.detailsCard}>
-              <View style={styles.detailsHead}>
-                <View style={styles.detailsHeadText}>
-                  <Text style={styles.detailsKicker}>
-                    {sameDay(selectedDate, today) ? 'Today' : 'Selected Day'}
-                  </Text>
-                  <Text style={styles.detailsTitle}>
-                    {formatSelectedDayHeading(selectedDate)}
-                  </Text>
-                  <Text style={styles.countText}>
-                    {completedCount}/{dayTasks.length} completed
-                  </Text>
-                </View>
-
+              return (
                 <Pressable
+                  key={key}
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    viewMode === 'list' ? 'Switch to calendar view' : 'Switch to list view'
-                  }
-                  style={({ pressed }) => [styles.viewToggle, pressed && styles.pressed]}
-                  onPress={() =>
-                    setViewMode((prev) => (prev === 'list' ? 'calendar' : 'list'))
-                  }
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`${formatDatePart(day, {
+                    weekday: 'long',
+                    month: 'long',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}, ${doneCount} of ${dayItems.length} tasks complete${isToday ? ', today' : ''}`}
+                  style={({ pressed }) => [
+                    styles.dayCard,
+                    isSelected && styles.dayCardSelected,
+                    !isSelected && isToday && styles.dayCardTodayOutline,
+                    allDone && styles.dayCardComplete,
+                    allDone && isSelected && styles.dayCardCompleteSelected,
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={() => setSelectedDate(day)}
                 >
-                  {viewMode === 'list' ? <CalendarIcon /> : <ListIcon />}
-                  <Text style={styles.viewToggleText}>
-                    {viewMode === 'list' ? 'Calendar' : 'List'}
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.weekday, allDone && styles.completeText, isSelected && styles.selectedTextSoft]}
+                  >
+                    {weekday}
+                  </Text>
+                  <Text style={[styles.dateNumber, allDone && styles.completeText, isSelected && styles.selectedText]}>
+                    {day.getDate()}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.dayBottom, allDone && styles.completeText, isSelected && styles.selectedTextSoft]}
+                  >
+                    {dayItems.length ? doneCount + '/' + dayItems.length : ''}
                   </Text>
                 </Pressable>
-              </View>
+              );
+            })}
+          </View>
 
+          <View style={styles.detailsCard}>
+            {viewMode === 'list' ? (
+              <View style={styles.listControls}>
+                {viewMode === 'list' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="New task"
+                    accessibilityState={{ disabled: !loaded, expanded: isAddTaskOpen }}
+                    disabled={!loaded}
+                    onPress={() => setIsAddTaskOpen(true)}
+                    style={({ pressed }) => [
+                      styles.plusBtn,
+                      !loaded && styles.addBtnDisabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <PlusIcon />
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {feedback ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.statusText, feedback.isError && styles.statusError]}
+              >
+                {feedback.text}
+              </Text>
+            ) : null}
+
+            {viewMode === 'list' ? (
+              <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.listContent}>
+                <RoutineListView
+                  tasks={dayTasks}
+                  onToggle={handleToggleTask}
+                  onEditTitle={handleEditTitle}
+                  onMove={handleMoveTask}
+                  onDelete={handleDeleteTask}
+                />
+              </ScrollView>
+            ) : (
+              <TimelineView
+                dayKey={selectedKey}
+                tasks={dayTasks}
+                onToggleTask={handleToggleTask}
+                onSelectHalfHourSlot={handlePrefillSlot}
+              />
+            )}
+          </View>
+        </View>}
+        {viewMode === 'assistant' && <AssistantChat />}
+        <View style={styles.bottomNav}>
+          {([['list', 'List'], ['calendar', 'Calendar'], ['assistant', 'Assistant']] as const).map(([mode, label]) => (
+            <Pressable
+              key={mode}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: viewMode === mode }}
+              onPress={() => setViewMode(mode)}
+              style={({ pressed }) => [styles.navTab, viewMode === mode && styles.navTabSelected, pressed && styles.pressed]}
+            >
+              {mode === 'list' && <ListIcon />}
+              {mode === 'calendar' && <CalendarIcon />}
+              <Text style={[styles.navLabel, viewMode === mode && styles.navLabelSelected]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </KeyboardAvoidingView>
+
+      <Modal
+        animationType="fade"
+        transparent
+        visible={isAddTaskOpen}
+        onRequestClose={closeAddTask}
+        onShow={() => titleInputRef.current?.focus()}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={closeAddTask}
+            accessible={false}
+            focusable={false}
+          />
+          <View style={styles.modalCard} accessibilityViewIsModal onAccessibilityEscape={closeAddTask}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <View style={styles.detailsHeadText}>
+                  <Text accessibilityRole="header" style={styles.detailsTitle}>Add task</Text>
+                  <Text style={styles.countText}>{formatSelectedDayHeading(selectedDate)}</Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={closeAddTask}
+                  style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.viewToggleText}>Cancel</Text>
+                </Pressable>
+              </View>
               <View style={styles.form}>
                 <TextInput
                   ref={titleInputRef}
+                  autoFocus={Platform.OS === 'web'}
                   value={titleInput}
                   onChangeText={setTitleInput}
                   maxLength={MAX_TITLE_LENGTH}
@@ -393,25 +446,22 @@ export function UpcomingSevenDaysScreen() {
                   placeholderTextColor={COLORS.placeholder}
                   returnKeyType="done"
                   onSubmitEditing={handleAddTask}
-                  accessibilityLabel="New task"
+                  accessibilityLabel="Task title"
                   style={styles.titleInput}
                 />
 
                 <View style={styles.timeGroup}>
                   <View style={styles.timeGroupHeader}>
-                    <Text style={styles.timeGroupLabel}>Time (Optional)</Text>
-                    {hasAnyTimeInput ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear entered times"
-                        onPress={handleClearTimes}
-                      >
-                        <Text style={styles.clearTimeText}>Clear</Text>
-                      </Pressable>
-                    ) : null}
+                    <Text style={styles.timeGroupLabel}>{hasTime ? 'Time' : 'No time scheduled'}</Text>
+                    <Pressable accessibilityRole="button" onPress={() => {
+                      if (hasTime) handleClearTimes();
+                      setHasTime(!hasTime);
+                      setFormError(null);
+                    }}>
+                      <Text style={styles.clearTimeText}>{hasTime ? 'Remove time' : 'Add time'}</Text>
+                    </Pressable>
                   </View>
-
-                  <View style={styles.timeBar}>
+                  {hasTime && <View style={styles.timeBar}>
                     <SegmentedTimeInput
                       label="From"
                       parts={timeStartParts}
@@ -430,8 +480,14 @@ export function UpcomingSevenDaysScreen() {
                       onSubmit={handleAddTask}
                       accessibilityPrefix="End time"
                     />
-                  </View>
+                  </View>}
                 </View>
+
+                {formError ? (
+                  <Text accessibilityRole="alert" style={[styles.statusText, styles.statusError]}>
+                    {formError}
+                  </Text>
+                ) : null}
 
                 <Pressable
                   accessibilityRole="button"
@@ -446,36 +502,10 @@ export function UpcomingSevenDaysScreen() {
                   <Text style={styles.addBtnText}>Add Task</Text>
                 </Pressable>
               </View>
-
-              {feedback ? (
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={[styles.statusText, feedback.isError && styles.statusError]}
-                >
-                  {feedback.text}
-                </Text>
-              ) : null}
-
-              {viewMode === 'list' ? (
-                <RoutineListView
-                  tasks={dayTasks}
-                  onToggle={handleToggleTask}
-                  onEditTitle={handleEditTitle}
-                  onMove={handleMoveTask}
-                  onDelete={handleDeleteTask}
-                />
-              ) : (
-                <TimelineView
-                  dayKey={selectedKey}
-                  tasks={dayTasks}
-                  onToggleTask={handleToggleTask}
-                  onSelectHalfHourSlot={handlePrefillSlot}
-                />
-              )}
-            </View>
+            </ScrollView>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -488,36 +518,31 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
-  scrollContent: {
-    paddingHorizontal: 14,
-    paddingTop: 18,
-    paddingBottom: 32,
-    maxWidth: 960,
-    width: '100%',
-    alignSelf: 'center',
-  },
   calendarCard: {
+    flex: 1,
+    minHeight: 0,
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+    paddingHorizontal: 6,
     backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.cardBorder,
-    borderRadius: 22,
-    padding: 16,
-    shadowColor: '#1f261c',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.05,
-    shadowRadius: 20,
-    elevation: 2,
   },
+  listContent: { paddingBottom: 12 },
+  bottomNav: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.surface, paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
+  navTab: { flex: 1, minHeight: 44, flexDirection: 'row', gap: 5, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
+  navTabSelected: { backgroundColor: COLORS.accentTint },
+  navLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
+  navLabelSelected: { color: COLORS.error, fontWeight: '800' },
   toolbar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 10,
+    gap: 4,
+    marginBottom: 4,
   },
   iconBtn: {
-    width: 38,
-    height: 38,
+    width: 36,
+    height: 36,
     borderWidth: 1,
     borderColor: COLORS.line,
     borderRadius: 11,
@@ -528,22 +553,26 @@ const styles = StyleSheet.create({
   rangeLabel: {
     flex: 1,
     textAlign: 'center',
-    fontSize: 18,
+    fontSize: 14,
     fontWeight: '800',
     color: COLORS.ink,
     letterSpacing: -0.4,
   },
-  todayRow: {
+  plusBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: COLORS.accent,
     alignItems: 'center',
-    marginBottom: 14,
+    justifyContent: 'center',
   },
   todayBtn: {
     borderWidth: 1,
     borderColor: COLORS.line,
     backgroundColor: COLORS.white,
-    height: 32,
-    borderRadius: 10,
-    paddingHorizontal: 14,
+    height: 36,
+    borderRadius: 8,
+    paddingHorizontal: 7,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -569,11 +598,11 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderSoft,
     borderRadius: 12,
     backgroundColor: COLORS.surfaceMuted,
-    paddingVertical: 10,
-    paddingHorizontal: 2,
+    paddingVertical: 3,
+    paddingHorizontal: 1,
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 74,
+    minHeight: 48,
   },
   dayCardSelected: {
     backgroundColor: COLORS.accent,
@@ -584,6 +613,18 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 3,
   },
+  dayCardComplete: {
+    backgroundColor: '#dff4e6',
+    borderColor: '#8cc5a0',
+  },
+  dayCardCompleteSelected: {
+    backgroundColor: '#237247',
+    borderColor: '#237247',
+    shadowColor: '#237247',
+  },
+  completeText: {
+    color: '#215c39',
+  },
   dayCardTodayOutline: {
     borderColor: COLORS.accentBorder,
   },
@@ -593,10 +634,10 @@ const styles = StyleSheet.create({
     color: COLORS.weekday,
   },
   dateNumber: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.ink,
-    marginVertical: 2,
+    marginVertical: 0,
   },
   dayBottom: {
     fontSize: 9,
@@ -610,32 +651,22 @@ const styles = StyleSheet.create({
     color: 'rgba(255, 255, 255, 0.88)',
   },
   detailsCard: {
-    marginTop: 18,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    borderRadius: 16,
-    padding: 16,
-    backgroundColor: COLORS.surface,
-  },
-  detailsHead: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
+    flex: 1,
+    minHeight: 0,
+    paddingTop: 4,
   },
   detailsHeadText: {
     flex: 1,
   },
-  detailsKicker: {
-    color: COLORS.kicker,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginBottom: 4,
+  listControls: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 3,
   },
   detailsTitle: {
-    fontSize: 19,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.ink,
     letterSpacing: -0.3,
@@ -653,19 +684,46 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.line,
     backgroundColor: COLORS.white,
-    height: 36,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 8,
+    paddingHorizontal: 7,
   },
   viewToggleText: {
     fontSize: 12,
     fontWeight: '700',
     color: COLORS.ink,
   },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(32, 36, 31, 0.46)',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '100%',
+    borderRadius: 20,
+    backgroundColor: COLORS.surface,
+    overflow: 'hidden',
+  },
+  modalContent: {
+    padding: 16,
+    gap: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  cancelBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
   form: {
-    marginTop: 16,
-    marginBottom: 10,
-    gap: 10,
+    gap: 12,
   },
   titleInput: {
     height: 44,

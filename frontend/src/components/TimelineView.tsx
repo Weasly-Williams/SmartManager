@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { GestureDetector, useNativeGesture, usePinchGesture } from 'react-native-gesture-handler';
 import {
   DEFAULT_CALENDAR_PREFERENCES,
+  loadCalendarHourHeight,
+  saveCalendarHourHeight,
   loadCalendarPreferences,
   saveCalendarPreferences,
   type CalendarPreferences,
@@ -9,10 +12,10 @@ import {
 import { COLORS } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import {
-  CALENDAR_DENSITIES,
   CALENDAR_HOUR_HEIGHTS,
   FULL_DAY_PERIOD,
   buildTimelineBlocks,
+  calendarHourHeight,
   calendarSlotsFrom,
   formatHourLabel,
   formatMinutes24,
@@ -25,7 +28,7 @@ import {
 } from '../utils/schedule';
 import { SegmentedTimeInput } from './SegmentedTimeInput';
 
-const LABEL_WIDTH = 60;
+const LABEL_WIDTH = 50;
 
 interface TimelineViewProps {
   dayKey: string;
@@ -40,20 +43,32 @@ export function TimelineView({
   onToggleTask,
   onSelectHalfHourSlot,
 }: TimelineViewProps) {
+  const [isPinching, setIsPinching] = useState(false);
+  const scrollGesture = useNativeGesture({ enabled: !isPinching });
+  const timelineScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const [preferences, setPreferences] = useState(DEFAULT_CALENDAR_PREFERENCES);
+  const [hourHeight, setHourHeight] = useState(CALENDAR_HOUR_HEIGHTS.Standard);
+  const hourHeightRef = useRef(CALENDAR_HOUR_HEIGHTS.Standard);
+  const pinchStart = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
   const [editing, setEditing] = useState(false);
   const [bedtimeDraft, setBedtimeDraft] = useState(() => toTimeParts(preferences.sleep.bedtime));
   const [wakeDraft, setWakeDraft] = useState(() => toTimeParts(preferences.sleep.wakeTime));
   const [message, setMessage] = useState('');
-  const [fullDayKey, setFullDayKey] = useState<string | null>(null);
   const saving = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
     loadCalendarPreferences()
-      .then((saved) => { if (active) setPreferences(saved); })
+      .then(async (saved) => {
+        if (!active) return;
+        setPreferences(saved);
+        const height = await loadCalendarHourHeight(saved.density);
+        if (!active) return;
+        hourHeightRef.current = height;
+        setHourHeight(height);
+      })
       .catch(() => { if (active) setMessage('Could not load your calendar settings.'); })
       .finally(() => { if (active) setReady(true); });
     return () => { active = false; };
@@ -84,6 +99,12 @@ export function TimelineView({
     setEditing(true);
   }
 
+  function closeSleep() {
+    if (saving.current) return;
+    setEditing(false);
+    setMessage('');
+  }
+
   async function saveSleep() {
     const bedtime = fromTimeParts(bedtimeDraft).value;
     const wakeTime = fromTimeParts(wakeDraft).value;
@@ -93,223 +114,259 @@ export function TimelineView({
       return;
     }
     if (await updatePreferences({ ...preferences, sleep: next })) {
-      setFullDayKey(null);
       setEditing(false);
     }
   }
 
-  const { sleep, density } = preferences;
+  function changeZoom(base: number, scale: number) {
+    const height = calendarHourHeight(base, scale);
+    if (height !== hourHeightRef.current) {
+      hourHeightRef.current = height;
+      setHourHeight(height);
+    }
+  }
+
+  function saveZoom() {
+    void saveCalendarHourHeight(hourHeightRef.current).catch(() => {
+      setMessage('Could not save your calendar spacing.');
+    });
+  }
+
+  const pinchGesture = usePinchGesture({
+    enabled: ready,
+    simultaneousWith: scrollGesture,
+    onActivate: () => {
+      pinchStart.current = hourHeightRef.current;
+      setIsPinching(true);
+    },
+    onUpdate: ({ scale }) => {
+      if (pinchStart.current !== null) changeZoom(pinchStart.current, scale);
+    },
+    onFinalize: () => {
+      if (pinchStart.current === null) return;
+      pinchStart.current = null;
+      setIsPinching(false);
+      saveZoom();
+    },
+  });
+
+  const { sleep } = preferences;
   const duration = sleepDurationMinutes(sleep) ?? 0;
   const durationLabel = [Math.floor(duration / 60) ? Math.floor(duration / 60) + 'h' : '', duration % 60 ? duration % 60 + 'm' : ''].filter(Boolean).join(' ');
-  const wakeMinute = parseTimeMinutes(sleep.wakeTime) ?? 0;
-  const fullDay = fullDayKey === dayKey;
-  const startMinute = fullDay ? 0 : wakeMinute;
-  const pixelsPerMinute = CALENDAR_HOUR_HEIGHTS[density] / 60;
+  const startMinute = parseTimeMinutes(sleep.wakeTime) ?? 0;
+  useEffect(() => {
+    timelineScroll.current?.scrollTo({ y: 0, animated: false });
+  }, [dayKey, startMinute]);
+
+  const pixelsPerMinute = hourHeight / 60;
   const scheduled = tasks.filter((task) => Boolean(task.timeStart));
   const unscheduled = tasks.filter((task) => !task.timeStart);
-  const earlierCount = scheduled.filter((task) => (parseTimeMinutes(task.timeStart) ?? 1440) < wakeMinute).length;
   const blocks = buildTimelineBlocks(scheduled, { ...FULL_DAY_PERIOD, startHour: startMinute / 60 });
   const slots = calendarSlotsFrom(startMinute);
 
   return (
     <View style={styles.container}>
-      <View style={styles.sleepCard}>
-        <View style={styles.settingsRow}>
-          <View style={styles.sleepDetails}>
-            <Text style={styles.sleepTitle}>Nightly sleep</Text>
-            <Text style={styles.sleepRange}>{formatTime12(sleep.bedtime)} to {formatTime12(sleep.wakeTime)} · {durationLabel}</Text>
-            <Text style={styles.sleepCaption}>Timeline starts at {formatTime12(sleep.wakeTime)}</Text>
-          </View>
-          {!editing && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Edit sleep schedule"
-              disabled={!ready || isSaving}
-              style={styles.sleepButton}
-              onPress={editSleep}
-            >
-              <Text style={styles.sleepButtonText}>Edit</Text>
-            </Pressable>
-          )}
-        </View>
-        {editing && (
-          <>
-            <View style={styles.sleepInput}><SegmentedTimeInput label="Bedtime" parts={bedtimeDraft} onChange={setBedtimeDraft} accessibilityPrefix="Bedtime" /></View>
-            <View style={styles.sleepInput}><SegmentedTimeInput label="Wake-up" parts={wakeDraft} onChange={setWakeDraft} accessibilityPrefix="Wake-up time" onSubmit={saveSleep} /></View>
-            <View style={styles.editActions}>
-              <Pressable accessibilityRole="button" disabled={isSaving} style={styles.sleepButton} onPress={() => { setMessage(''); setEditing(false); }}>
-                <Text style={styles.sleepButtonText}>Cancel</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={isSaving} style={[styles.sleepButton, styles.saveButton]} onPress={saveSleep}>
-                <Text style={[styles.sleepButtonText, styles.saveButtonText]}>Save sleep</Text>
-              </Pressable>
-            </View>
-          </>
-        )}
-        {!!message && <Text accessibilityLiveRegion="polite" style={styles.settingsError}>{message}</Text>}
-      </View>
-
-      <Text style={styles.densityLabel}>Calendar spacing</Text>
-      <View style={styles.densityGroup}>
-        {CALENDAR_DENSITIES.map((option) => (
-          <Pressable
-            key={option}
-            accessibilityRole="button"
-            accessibilityState={{ selected: density === option, disabled: !ready || isSaving }}
-            disabled={!ready || isSaving}
-            style={[styles.densityButton, density === option && styles.densityButtonSelected]}
-            onPress={() => { if (density !== option) void updatePreferences({ ...preferences, density: option }); }}
-          >
-            <Text style={[styles.densityButtonText, density === option && styles.densityTextSelected]}>{option}</Text>
-          </Pressable>
-        ))}
-      </View>
-      {wakeMinute > 0 && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: fullDay }}
-          style={styles.earlierButton}
-          onPress={() => setFullDayKey(fullDay ? null : dayKey)}
+      {!!message && !editing && <Text accessibilityLiveRegion="polite" style={styles.settingsError}>{message}</Text>}
+      <GestureDetector gesture={scrollGesture} touchAction="pan-y">
+        <ScrollView
+          ref={timelineScroll}
+          testID="calendar-timeline"
+          style={styles.timelineScroll}
+          contentContainerStyle={styles.timelineScrollContent}
+          scrollEnabled={!isPinching}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
+          overScrollMode="never"
         >
-          <Text style={styles.sleepButtonText}>{fullDay ? 'Start at wake-up again' : earlierCount > 0 ? 'Show earlier hours (' + earlierCount + (earlierCount === 1 ? ' task)' : ' tasks)') : 'Show earlier hours'}</Text>
-        </Pressable>
-      )}
-
-      <View style={styles.column}>
-        <View style={[styles.hoursContainer, { height: (1440 - startMinute) * pixelsPerMinute }]}>
-          {slots.map((slot, index) => {
-            const timeStart = formatMinutes24(slot.start);
-            const label = slot.start % 60 === 0 ? formatHourLabel(slot.start / 60) : formatTime12(timeStart);
-            const labelVisible = index === 0 || slot.start % 60 === 0;
-
-            return (
-              <View
-                key={slot.start}
-                style={[styles.hourRow, { height: (slot.end - slot.start) * pixelsPerMinute }]}
-              >
-                <View style={styles.hourLabelWidth}>
-                  {labelVisible && <Text numberOfLines={1} style={styles.hourLabel}>{label}</Text>}
-                </View>
+          {unscheduled.length > 0 ? (
+            <View style={styles.unscheduledSection}>
+              <Text style={styles.unscheduledLabel}>No time scheduled</Text>
+              {unscheduled.map((task) => (
                 <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={'Schedule starting at ' + label}
-                  style={({ pressed }) => [
-                    styles.halfHourSlot,
-                    index > 0 && (labelVisible ? styles.hourDivider : styles.halfHourDivider),
-                    pressed && styles.halfHourPressed,
-                  ]}
-                  onPress={() => onSelectHalfHourSlot(timeStart, slot.end < 1440 ? formatMinutes24(slot.end) : '')}
-                />
-              </View>
-            );
-          })}
-          <View pointerEvents="none" style={styles.sleepOverlay}>
-            {sleepSpansForDay(sleep).filter((span) => span.end > startMinute).map((span) => {
-              const visibleStart = Math.max(span.start, startMinute);
-              const height = (span.end - visibleStart) * pixelsPerMinute;
-              return (
-                <View key={span.start} style={[styles.sleepBand, { top: (visibleStart - startMinute) * pixelsPerMinute, height }]}>
-                  {height >= 22 && <Text style={styles.sleepBandText}>Sleep</Text>}
-                </View>
-              );
-            })}
-          </View>
-          <View pointerEvents="box-none" style={styles.blocksOverlay}>
-            {blocks.map((block) => {
-              const leftPct = (block.laneIndex / block.laneCount) * 100;
-              const widthPct = 100 / block.laneCount;
-              const blockHeight = block.durationMinutes * pixelsPerMinute;
-              const isCompactRow = blockHeight < 45 && block.laneCount === 1;
-
-              return (
-                <View
-                  key={block.task.id}
-                  pointerEvents="box-none"
-                  style={[
-                    styles.blockWrapper,
-                    {
-                      top: block.topMinutes * pixelsPerMinute,
-                      height: blockHeight,
-                      left: `${leftPct}%`,
-                      width: `${widthPct}%`,
-                    },
-                  ]}
+                  key={task.id}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: task.completed }}
+                  style={styles.unscheduledItem}
+                  onPress={() => onToggleTask(task.id)}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${block.task.title}, ${block.timeLabel}`}
-                    onPress={() => onToggleTask(block.task.id)}
-                    style={[
-                      styles.block,
-                      isCompactRow && styles.blockCompactRow,
-                      blockHeight < 26 && styles.tinyBlock,
-                      block.task.completed && styles.blockDone,
-                    ]}
+                  <View style={[styles.dot, task.completed && styles.dotDone]} />
+                  <Text style={[styles.unscheduledTitle, task.completed && styles.doneText]}>
+                    {task.title}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Edit sleep schedule"
+            accessibilityState={{ disabled: !ready || isSaving }}
+            disabled={!ready || isSaving}
+            onPress={editSleep}
+            style={styles.sleepStartBlock}
+          >
+            <Text style={styles.sleepBandText}>Sleep</Text>
+            <Text style={styles.sleepBandText}>{formatTime12(sleep.bedtime)} to {formatTime12(sleep.wakeTime)}</Text>
+          </Pressable>
+          <GestureDetector gesture={pinchGesture} touchAction="pan-y">
+          <View style={styles.column}>
+            <View style={[styles.hoursContainer, { height: (1440 - startMinute) * pixelsPerMinute }]}>
+              {slots.map((slot, index) => {
+                const timeStart = formatMinutes24(slot.start);
+                const label = slot.start % 60 === 0 ? formatHourLabel(slot.start / 60) : formatTime12(timeStart);
+                const labelVisible = index === 0 || slot.start % 60 === 0;
+
+                return (
+                  <View
+                    key={slot.start}
+                    style={[styles.hourRow, { height: (slot.end - slot.start) * pixelsPerMinute }]}
                   >
-                    <Text
-                      numberOfLines={1}
+                    <View style={styles.hourLabelWidth}>
+                      {labelVisible && (
+                        <Text
+                          numberOfLines={1}
+                          style={styles.hourLabel}
+                          accessible={index === 0 ? true : undefined}
+                          accessibilityRole={index === 0 ? 'adjustable' : undefined}
+                          accessibilityLabel={index === 0 ? label + ', calendar spacing' : undefined}
+                          accessibilityHint={index === 0 ? 'Swipe up or down to adjust spacing' : undefined}
+                          accessibilityActions={index === 0 ? [{ name: 'increment' }, { name: 'decrement' }] : undefined}
+                          onAccessibilityAction={index === 0 ? ({ nativeEvent }) => {
+                            if (!ready) return;
+                            if (nativeEvent.actionName !== 'increment' && nativeEvent.actionName !== 'decrement') return;
+                            changeZoom(hourHeightRef.current, nativeEvent.actionName === 'increment' ? 1.2 : 1 / 1.2);
+                            saveZoom();
+                          } : undefined}
+                        >
+                          {label}
+                        </Text>
+                      )}
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={'Schedule starting at ' + label}
+                      style={({ pressed }) => [
+                        styles.halfHourSlot,
+                        index > 0 && (labelVisible ? styles.hourDivider : styles.halfHourDivider),
+                        pressed && styles.halfHourPressed,
+                      ]}
+                      onPress={() => {
+                        if (pinchStart.current === null) {
+                          onSelectHalfHourSlot(timeStart, slot.end < 1440 ? formatMinutes24(slot.end) : '');
+                        }
+                      }}
+                    />
+                  </View>
+                );
+              })}
+              <View pointerEvents="box-none" style={styles.sleepOverlay}>
+                {sleepSpansForDay(sleep).filter((span) => span.end > startMinute).map((span) => {
+                  const visibleStart = Math.max(span.start, startMinute);
+                  const height = (span.end - visibleStart) * pixelsPerMinute;
+                  return (
+                    <Pressable key={span.start} accessibilityRole="button" accessibilityLabel="Edit sleep schedule" disabled={!ready || isSaving} onPress={editSleep} style={[styles.sleepBand, { top: (visibleStart - startMinute) * pixelsPerMinute, height }]}>
+                      {height >= 22 && <Text style={styles.sleepBandText}>Sleep</Text>}
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View pointerEvents="box-none" style={styles.blocksOverlay}>
+                {blocks.map((block) => {
+                  const leftPct = (block.laneIndex / block.laneCount) * 100;
+                  const widthPct = 100 / block.laneCount;
+                  const blockHeight = block.durationMinutes * pixelsPerMinute;
+                  const isCompactRow = blockHeight < 45 && block.laneCount === 1;
+
+                  return (
+                    <View
+                      key={block.task.id}
+                      pointerEvents="box-none"
                       style={[
-                        styles.blockTitle,
-                        isCompactRow && styles.blockTitleCompact,
-                        block.task.completed && styles.doneText,
+                        styles.blockWrapper,
+                        {
+                          top: block.topMinutes * pixelsPerMinute,
+                          height: blockHeight,
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                        },
                       ]}
                     >
-                      {block.task.title}
-                    </Text>
-                    {blockHeight >= 26 && <Text numberOfLines={1} style={styles.blockTime}>
-                      {block.timeLabel}
-                    </Text>}
-                  </Pressable>
-                </View>
-              );
-            })}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${block.task.title}, ${block.timeLabel}`}
+                        onPress={() => { if (pinchStart.current === null) onToggleTask(block.task.id); }}
+                        style={[
+                          styles.block,
+                          isCompactRow && styles.blockCompactRow,
+                          blockHeight < 26 && styles.tinyBlock,
+                          block.task.completed && styles.blockDone,
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.blockTitle,
+                            isCompactRow && styles.blockTitleCompact,
+                            block.task.completed && styles.doneText,
+                          ]}
+                        >
+                          {block.task.title}
+                        </Text>
+                        {blockHeight >= 26 && <Text numberOfLines={1} style={styles.blockTime}>
+                          {block.timeLabel}
+                        </Text>}
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
           </View>
-        </View>
-      </View>
+          </GestureDetector>
 
-      {unscheduled.length > 0 ? (
-        <View style={styles.unscheduledSection}>
-          <Text style={styles.unscheduledLabel}>Unscheduled</Text>
-          {unscheduled.map((task) => (
-            <Pressable
-              key={task.id}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: task.completed }}
-              style={styles.unscheduledItem}
-              onPress={() => onToggleTask(task.id)}
-            >
-              <View style={[styles.dot, task.completed && styles.dotDone]} />
-              <Text style={[styles.unscheduledTitle, task.completed && styles.doneText]}>
-                {task.title}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
-      {tasks.length === 0 ? (
-        <Text style={styles.empty}>
-          No tasks for this day. Tap any 30-min slot to prefill a time.
-        </Text>
-      ) : null}
+          {tasks.length === 0 ? (
+            <Text style={styles.empty}>
+              No tasks for this day. Tap any 30-min slot to prefill a time.
+            </Text>
+          ) : null}
+        </ScrollView>
+      </GestureDetector>
+      <Modal transparent animationType="fade" visible={editing} onRequestClose={closeSleep}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={closeSleep} />
+          <View style={styles.sleepCard} accessibilityViewIsModal onAccessibilityEscape={closeSleep}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sleepForm}>
+              <Text accessibilityRole="header" style={styles.sleepTitle}>Nightly sleep</Text>
+              <Text style={styles.sleepRange}>{formatTime12(sleep.bedtime)} to {formatTime12(sleep.wakeTime)} · {durationLabel}</Text>
+              <View style={styles.sleepInput}><SegmentedTimeInput label="Bedtime" parts={bedtimeDraft} onChange={setBedtimeDraft} accessibilityPrefix="Bedtime" /></View>
+              <View style={styles.sleepInput}><SegmentedTimeInput label="Wake-up" parts={wakeDraft} onChange={setWakeDraft} accessibilityPrefix="Wake-up time" onSubmit={saveSleep} /></View>
+              {!!message && <Text accessibilityLiveRegion="polite" style={styles.settingsError}>{message}</Text>}
+              <View style={styles.editActions}>
+                <Pressable accessibilityRole="button" disabled={isSaving} style={styles.sleepButton} onPress={closeSleep}>
+                  <Text style={styles.sleepButtonText}>Cancel</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" disabled={isSaving} style={[styles.sleepButton, styles.saveButton]} onPress={saveSleep}>
+                  <Text style={[styles.sleepButtonText, styles.saveButtonText]}>Save sleep</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    marginTop: 14,
-  },
-
-  sleepCard: {
-    marginBottom: 12, padding: 12, borderRadius: 12,
-    backgroundColor: '#eef1fa', borderWidth: 1, borderColor: '#dce3f4',
-  },
-  settingsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sleepDetails: { flex: 1 },
-  sleepTitle: { fontSize: 13, fontWeight: '800', color: '#283457' },
-  sleepRange: { marginTop: 3, fontSize: 13, fontWeight: '700', color: '#35456e' },
-  sleepCaption: { marginTop: 3, fontSize: 11, color: '#4d5a7b' },
+  container: { flex: 1, minHeight: 0 },
+  timelineScroll: { flex: 1, minHeight: 0 },
+  timelineScrollContent: { paddingBottom: 8 },
+  modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16, backgroundColor: 'rgba(32, 36, 31, 0.46)' },
+  sleepCard: { width: '100%', maxWidth: 420, maxHeight: '100%', borderRadius: 16, backgroundColor: COLORS.surface, overflow: 'hidden' },
+  sleepForm: { padding: 14, gap: 5 },
+  sleepTitle: { fontSize: 16, fontWeight: '800', color: '#283457' },
+  sleepRange: { fontSize: 13, fontWeight: '700', color: '#35456e' },
   sleepButton: {
     minHeight: 44, paddingHorizontal: 10, borderRadius: 8, justifyContent: 'center',
     alignItems: 'center', backgroundColor: '#ffffff',
@@ -320,17 +377,8 @@ const styles = StyleSheet.create({
   saveButton: { backgroundColor: '#35456e' },
   saveButtonText: { color: COLORS.white },
   settingsError: { marginTop: 8, color: COLORS.error, fontSize: 12 },
-  densityLabel: { marginBottom: 5, fontSize: 12, fontWeight: '700', color: COLORS.ink },
-  densityGroup: {
-    flexDirection: 'row', gap: 3, borderRadius: 10, padding: 3, marginBottom: 8,
-    backgroundColor: COLORS.surfaceHover,
-  },
-  densityButton: { flex: 1, minHeight: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  densityButtonSelected: { backgroundColor: '#35456e' },
-  densityButtonText: { color: '#35456e', fontSize: 12, fontWeight: '700' },
-  densityTextSelected: { color: COLORS.white },
-  earlierButton: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', marginBottom: 2 },
   sleepOverlay: { position: 'absolute', top: 0, bottom: 0, left: LABEL_WIDTH, right: 0, zIndex: 1 },
+  sleepStartBlock: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, marginBottom: 4, borderRadius: 7, borderLeftWidth: 3, borderLeftColor: '#8999c3', backgroundColor: '#eef1fa' },
   sleepBand: {
     position: 'absolute', left: 0, right: 0, paddingHorizontal: 8,
     backgroundColor: 'rgba(180, 194, 231, 0.37)', borderLeftWidth: 3, borderLeftColor: '#8999c3',
@@ -412,10 +460,12 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
   },
   unscheduledSection: {
-    marginTop: 16,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.line,
+    marginBottom: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 8,
   },
   unscheduledLabel: {
     fontSize: 11,
