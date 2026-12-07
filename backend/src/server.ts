@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
-import mysql from 'mysql2/promise';
+import { randomBytes } from 'node:crypto';
+import mysql, { type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
+import { createAuthRouter, type AuthRepository, type AuthUserRecord } from './authApi.js';
 import { createAssistantRouter } from './assistantApi.js';
 import type { Task } from './taskSorter.js';
 
@@ -20,6 +22,80 @@ const pool = mysql.createPool({
 app.disable('x-powered-by');
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:8081' }));
 app.use(express.json({ limit: '1mb' }));
+
+let authSchemaReady: Promise<void> | null = null;
+async function ensureAuthSchema() {
+  if (!authSchemaReady) {
+    // Share schema initialization across concurrent requests and retry if MySQL is temporarily unavailable.
+    authSchemaReady = pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(80) NOT NULL,
+        email VARCHAR(254) NOT NULL UNIQUE,
+        password_salt CHAR(32) NOT NULL,
+        password_hash CHAR(128) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB
+    `).then(() => undefined).catch((error: unknown) => {
+      authSchemaReady = null;
+      throw error;
+    });
+  }
+  await authSchemaReady;
+}
+
+interface AuthUserRow extends RowDataPacket {
+  id: number;
+  name: string;
+  email: string;
+  password_salt: string;
+  password_hash: string;
+}
+
+function authUser(row: AuthUserRow): AuthUserRecord {
+  return {
+    id: String(row.id),
+    name: row.name,
+    email: row.email,
+    passwordSalt: row.password_salt,
+    passwordHash: row.password_hash,
+  };
+}
+
+const authRepository: AuthRepository = {
+  async findByEmail(email) {
+    await ensureAuthSchema();
+    const [rows] = await pool.query<AuthUserRow[]>(
+      'SELECT id, name, email, password_salt, password_hash FROM users WHERE email = ? LIMIT 1',
+      [email],
+    );
+    return rows[0] ? authUser(rows[0]) : null;
+  },
+  async findById(id) {
+    await ensureAuthSchema();
+    const [rows] = await pool.query<AuthUserRow[]>(
+      'SELECT id, name, email, password_salt, password_hash FROM users WHERE id = ? LIMIT 1',
+      [id],
+    );
+    return rows[0] ? authUser(rows[0]) : null;
+  },
+  async createUser(input) {
+    await ensureAuthSchema();
+    const [result] = await pool.query<ResultSetHeader>(
+      'INSERT INTO users (name, email, password_salt, password_hash) VALUES (?, ?, ?, ?)',
+      [input.name, input.email, input.passwordSalt, input.passwordHash],
+    );
+    const user = await authRepository.findById(String(result.insertId));
+    if (!user) throw new Error('Registered account could not be loaded.');
+    return user;
+  },
+};
+
+const tokenSecret = process.env.AUTH_TOKEN_SECRET ??
+  (process.env.NODE_ENV === 'production' ? '' : randomBytes(32).toString('hex'));
+// Production sessions must use a stable deployment secret; the development fallback changes on restart.
+if (!tokenSecret) throw new Error('AUTH_TOKEN_SECRET must be set in production.');
+app.use('/api/auth', createAuthRouter(authRepository, tokenSecret));
 
 app.use('/api/assistant', createAssistantRouter({
   apiKey: process.env.OPENAI_API_KEY,

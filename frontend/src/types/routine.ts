@@ -1,4 +1,4 @@
-export type ViewMode = 'list' | 'calendar' | 'assistant';
+export type ViewMode = 'list' | 'calendar' | 'assistant' | 'account';
 
 export interface RoutineTask {
   id: string;

@@ -1,6 +1,7 @@
 import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { COLORS } from '../theme/colors';
+import { useTheme, useThemeStyles } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import { isValidReminderOffset } from '../utils/notificationService';
 import {
@@ -51,6 +52,8 @@ export function RoutineListView({
   onMove,
   onDelete,
 }: RoutineListViewProps) {
+  const styles = useThemeStyles(createStyles);
+  const { colors } = useTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftPriority, setDraftPriority] = useState<RoutineTask['priority']>();
@@ -304,7 +307,7 @@ export function RoutineListView({
                         keyboardType="number-pad"
                         maxLength={4}
                         placeholder="Min"
-                        placeholderTextColor={COLORS.placeholder}
+                        placeholderTextColor={colors.placeholder}
                         accessibilityLabel="Custom reminder minutes"
                         style={styles.reminderInput}
                       />
@@ -361,7 +364,7 @@ export function RoutineListView({
                         ) : null}
                         {hasReminder && task.reminderOffset !== undefined ? (
                           <View style={styles.reminderBadge}>
-                            <BellIcon size={11} color={COLORS.accent} />
+                            <BellIcon size={11} color={colors.accent} />
                             <Text style={styles.timeBadgeText}>
                               {formatReminderLabel(task.reminderOffset)}
                             </Text>
@@ -419,40 +422,40 @@ export function RoutineListView({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
   priorityRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
-  priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.line, borderRadius: 6 },
-  prioritySelected: { backgroundColor: COLORS.accentTint, borderColor: COLORS.accentBorder },
+  priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.line, borderRadius: 6 },
+  prioritySelected: { backgroundColor: colors.accentTint, borderColor: colors.accentBorder },
   reminderEditGroup: { gap: 4 },
   reminderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  reminderLabel: { fontSize: 11, fontWeight: '700', color: COLORS.muted },
-  clearReminderText: { fontSize: 11, fontWeight: '700', color: COLORS.accent },
+  reminderLabel: { fontSize: 11, fontWeight: '700', color: colors.muted },
+  clearReminderText: { fontSize: 11, fontWeight: '700', color: colors.accent },
   timeBar: {
     height: 44,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 9,
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     flexDirection: 'row',
     alignItems: 'center',
   },
   timeDivider: {
     width: 1,
     height: 22,
-    backgroundColor: COLORS.line,
+    backgroundColor: colors.line,
   },
   reminderInput: {
     minWidth: 56,
     height: 36,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 6,
     paddingHorizontal: 8,
     fontSize: 12,
-    color: COLORS.ink,
-    backgroundColor: COLORS.white,
+    color: colors.ink,
+    backgroundColor: colors.surface,
   },
-  errorText: { fontSize: 11, color: COLORS.error, fontWeight: '600' },
+  errorText: { fontSize: 11, color: colors.error, fontWeight: '600' },
   list: {
     marginTop: 4,
   },
@@ -462,7 +465,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     borderTopWidth: 1,
-    borderTopColor: COLORS.line,
+    borderTopColor: colors.line,
   },
   itemFirst: {
     borderTopWidth: 0,
@@ -470,7 +473,7 @@ const styles = StyleSheet.create({
   number: {
     width: 24,
     textAlign: 'center',
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 13,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
@@ -487,14 +490,14 @@ const styles = StyleSheet.create({
     height: 20,
     borderRadius: 5,
     borderWidth: 1.5,
-    borderColor: COLORS.muted,
+    borderColor: colors.muted,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
   },
   checkboxChecked: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   textWrap: {
     flex: 1,
@@ -503,11 +506,11 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 14,
-    color: COLORS.ink,
+    color: colors.ink,
     lineHeight: 19,
   },
   titleDone: {
-    color: COLORS.muted,
+    color: colors.muted,
     textDecorationLine: 'line-through',
   },
   badgeRow: {
@@ -518,7 +521,7 @@ const styles = StyleSheet.create({
   },
   timeBadge: {
     alignSelf: 'flex-start',
-    backgroundColor: COLORS.accentTint,
+    backgroundColor: colors.accentTint,
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
@@ -527,7 +530,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: COLORS.accentTint,
+    backgroundColor: colors.accentTint,
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
@@ -535,7 +538,7 @@ const styles = StyleSheet.create({
   timeBadgeText: {
     fontSize: 11,
     fontWeight: '600',
-    color: COLORS.accent,
+    color: colors.accent,
   },
   editContainer: {
     flex: 1,
@@ -544,19 +547,19 @@ const styles = StyleSheet.create({
   editInput: {
     height: 38,
     borderWidth: 1,
-    borderColor: COLORS.accent,
+    borderColor: colors.accent,
     borderRadius: 8,
     paddingHorizontal: 10,
     fontSize: 14,
-    color: COLORS.ink,
-    backgroundColor: COLORS.white,
+    color: colors.ink,
+    backgroundColor: colors.surface,
   },
   editActions: {
     flexDirection: 'row',
     gap: 6,
   },
   saveBtn: {
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -564,12 +567,12 @@ const styles = StyleSheet.create({
   saveBtnText: {
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.white,
+    color: colors.white,
   },
   cancelBtn: {
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -577,7 +580,7 @@ const styles = StyleSheet.create({
   cancelBtnText: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   iconActionBtn: {
     width: 30,
@@ -587,7 +590,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   iconPressed: {
-    backgroundColor: COLORS.surfaceHover,
+    backgroundColor: colors.surfaceHover,
   },
   rankActions: {
     gap: 2,
@@ -596,9 +599,9 @@ const styles = StyleSheet.create({
     width: 28,
     height: 24,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 7,
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -613,10 +616,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   deletePressed: {
-    backgroundColor: COLORS.errorTint,
+    backgroundColor: colors.errorTint,
   },
   empty: {
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 13,
     marginTop: 12,
   },
