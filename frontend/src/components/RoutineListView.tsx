@@ -1,22 +1,47 @@
-import { useState } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { COLORS } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
-import { MAX_TITLE_LENGTH, formatTimeRange } from '../utils/schedule';
+import { isValidReminderOffset } from '../utils/notificationService';
 import {
+  EMPTY_TIME_PARTS,
+  MAX_TITLE_LENGTH,
+  formatTimeRange,
+  fromTimeParts,
+  toTimeParts,
+  validateTimeRange,
+  type TimeParts,
+} from '../utils/schedule';
+import {
+  BellIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   PencilIcon,
   TrashIcon,
 } from './Icons';
+import { SegmentedTimeInput } from './SegmentedTimeInput';
 
 interface RoutineListViewProps {
   tasks: readonly RoutineTask[];
   onToggle: (id: string) => void;
-  onEditTask: (id: string, title: string, priority: RoutineTask['priority']) => void;
+  onEditTask: (
+    id: string,
+    title: string,
+    priority: RoutineTask['priority'],
+    timeStart: string,
+    timeEnd: string,
+    reminderOffset?: number
+  ) => void;
   onMove: (id: string, direction: -1 | 1) => void;
   onDelete: (id: string) => void;
+}
+
+function formatReminderLabel(offset: number): string {
+  if (offset === 0) return 'At start';
+  if (offset === 60) return '1h before';
+  if (offset === 1440) return '1d before';
+  return `${offset}m before`;
 }
 
 export function RoutineListView({
@@ -29,28 +54,88 @@ export function RoutineListView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftPriority, setDraftPriority] = useState<RoutineTask['priority']>();
+  const [draftHasTime, setDraftHasTime] = useState(false);
+  const [draftStartParts, setDraftStartParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
+  const [draftEndParts, setDraftEndParts] = useState<TimeParts>(EMPTY_TIME_PARTS);
+  const [draftReminderOffset, setDraftReminderOffset] = useState<number | undefined>();
+  const [draftReminderInput, setDraftReminderInput] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const editEndHourRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   if (tasks.length === 0) {
     return <Text style={styles.empty}>No tasks for this day.</Text>;
   }
 
   function startEditing(task: RoutineTask) {
+    const hasScheduledTime = Boolean(task.timeStart || task.timeEnd);
     setEditingId(task.id);
     setDraftTitle(task.title);
     setDraftPriority(task.priority);
+    setDraftHasTime(hasScheduledTime);
+    setDraftStartParts(task.timeStart ? toTimeParts(task.timeStart) : EMPTY_TIME_PARTS);
+    setDraftEndParts(task.timeEnd ? toTimeParts(task.timeEnd) : EMPTY_TIME_PARTS);
+    setDraftReminderOffset(task.reminderOffset);
+    setDraftReminderInput(
+      task.reminderOffset !== undefined ? String(task.reminderOffset) : ''
+    );
+    setEditError(null);
   }
 
   function cancelEditing() {
     setEditingId(null);
     setDraftTitle('');
+    setDraftHasTime(false);
+    setDraftStartParts(EMPTY_TIME_PARTS);
+    setDraftEndParts(EMPTY_TIME_PARTS);
+    setDraftReminderOffset(undefined);
+    setDraftReminderInput('');
+    setEditError(null);
   }
 
-  function submitEdit(taskId: string) {
+  function submitEdit(task: RoutineTask) {
     const trimmed = draftTitle.trim();
-    if (!trimmed) return;
-    onEditTask(taskId, trimmed, draftPriority);
-    setEditingId(null);
-    setDraftTitle('');
+    if (!trimmed) {
+      setEditError('Enter a task title.');
+      return;
+    }
+
+    const startResult = fromTimeParts(draftHasTime ? draftStartParts : EMPTY_TIME_PARTS);
+    if (!startResult.complete) {
+      setEditError('Finish entering the From time (hour 1–12, minute 00–59, AM/PM).');
+      return;
+    }
+
+    const endResult = fromTimeParts(draftHasTime ? draftEndParts : EMPTY_TIME_PARTS);
+    if (!endResult.complete) {
+      setEditError('Finish entering the To time (hour 1–12, minute 00–59, AM/PM).');
+      return;
+    }
+
+    const timeValidationError = validateTimeRange(startResult.value, endResult.value);
+    if (timeValidationError) {
+      setEditError(timeValidationError);
+      return;
+    }
+
+    if (startResult.value && draftReminderInput.trim() !== '') {
+      const parsed = Number(draftReminderInput.trim());
+      if (!isValidReminderOffset(parsed)) {
+        setEditError('Reminder must be 0–1440 minutes.');
+        return;
+      }
+    }
+
+    const nextReminder = startResult.value ? draftReminderOffset : undefined;
+    onEditTask(
+      task.id,
+      trimmed,
+      draftPriority,
+      startResult.value,
+      endResult.value,
+      nextReminder
+    );
+    cancelEditing();
   }
 
   return (
@@ -58,6 +143,8 @@ export function RoutineListView({
       {tasks.map((task, index) => {
         const isEditing = editingId === task.id;
         const timeRange = formatTimeRange(task.timeStart, task.timeEnd);
+        const hasReminder =
+          Boolean(task.timeStart) && task.reminderOffset !== undefined;
         const isFirst = index === 0;
         const isLast = index === tasks.length - 1;
 
@@ -76,26 +163,162 @@ export function RoutineListView({
                   maxLength={MAX_TITLE_LENGTH}
                   autoFocus
                   returnKeyType="done"
-                  onSubmitEditing={() => submitEdit(task.id)}
+                  onSubmitEditing={() => submitEdit(task)}
                   accessibilityLabel={`Edit ${task.title}`}
                   style={styles.editInput}
                 />
+
                 <View style={styles.priorityRow}>
                   {([undefined, 'low', 'medium', 'high'] as const).map((priority) => (
-                    <Pressable key={priority ?? 'unset'} accessibilityRole="button"
+                    <Pressable
+                      key={priority ?? 'unset'}
+                      accessibilityRole="button"
                       accessibilityLabel={priority ? priority + ' priority' : 'No priority'}
                       accessibilityState={{ selected: priority === draftPriority }}
                       onPress={() => setDraftPriority(priority)}
-                      style={[styles.priorityButton, priority === draftPriority && styles.prioritySelected]}>
-                      <Text style={styles.timeBadgeText}>{priority ? priority[0].toUpperCase() + priority.slice(1) : 'None'}</Text>
+                      style={[
+                        styles.priorityButton,
+                        priority === draftPriority && styles.prioritySelected,
+                      ]}
+                    >
+                      <Text style={styles.timeBadgeText}>
+                        {priority ? priority[0].toUpperCase() + priority.slice(1) : 'None'}
+                      </Text>
                     </Pressable>
                   ))}
                 </View>
+
+                <View style={styles.reminderEditGroup}>
+                  <View style={styles.reminderHeader}>
+                    <Text style={styles.reminderLabel}>
+                      {draftHasTime ? 'Time' : 'No time scheduled'}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        if (draftHasTime) {
+                          setDraftStartParts(EMPTY_TIME_PARTS);
+                          setDraftEndParts(EMPTY_TIME_PARTS);
+                          setDraftReminderOffset(undefined);
+                          setDraftReminderInput('');
+                        }
+                        setDraftHasTime(!draftHasTime);
+                        setEditError(null);
+                      }}
+                    >
+                      <Text style={styles.clearReminderText}>
+                        {draftHasTime ? 'Remove time' : 'Add time'}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {draftHasTime ? (
+                    <View style={styles.timeBar}>
+                      <SegmentedTimeInput
+                        label="From"
+                        parts={draftStartParts}
+                        onChange={(parts) => {
+                          setDraftStartParts(parts);
+                          setEditError(null);
+                        }}
+                        onSubmit={() => editEndHourRef.current?.focus()}
+                        accessibilityPrefix="Edit start time"
+                      />
+                      <View style={styles.timeDivider} />
+                      <SegmentedTimeInput
+                        label="To"
+                        parts={draftEndParts}
+                        onChange={(parts) => {
+                          setDraftEndParts(parts);
+                          setEditError(null);
+                        }}
+                        hourRef={editEndHourRef}
+                        onSubmit={() => submitEdit(task)}
+                        accessibilityPrefix="Edit end time"
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
+                {draftHasTime ? (
+                  <View style={styles.reminderEditGroup}>
+                    <View style={styles.reminderHeader}>
+                      <Text style={styles.reminderLabel}>Remind (0–1440 min)</Text>
+                      {draftReminderOffset !== undefined ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setDraftReminderOffset(undefined);
+                            setDraftReminderInput('');
+                            setEditError(null);
+                          }}
+                        >
+                          <Text style={styles.clearReminderText}>Clear</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    <View style={styles.priorityRow}>
+                      {([
+                        [0, 'At start'],
+                        [15, '15m'],
+                        [60, '1h'],
+                        [1440, '1d'],
+                      ] as const).map(([mins, label]) => (
+                        <Pressable
+                          key={mins}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: draftReminderOffset === mins }}
+                          onPress={() => {
+                            if (draftReminderOffset === mins) {
+                              setDraftReminderOffset(undefined);
+                              setDraftReminderInput('');
+                            } else {
+                              setDraftReminderOffset(mins);
+                              setDraftReminderInput(String(mins));
+                            }
+                            setEditError(null);
+                          }}
+                          style={[
+                            styles.priorityButton,
+                            draftReminderOffset === mins && styles.prioritySelected,
+                          ]}
+                        >
+                          <Text style={styles.timeBadgeText}>{label}</Text>
+                        </Pressable>
+                      ))}
+                      <TextInput
+                        value={draftReminderInput}
+                        onChangeText={(raw) => {
+                          const digits = raw.replace(/\D/g, '');
+                          setDraftReminderInput(digits);
+                          setEditError(null);
+                          if (!digits) {
+                            setDraftReminderOffset(undefined);
+                          } else {
+                            const num = Number(digits);
+                            setDraftReminderOffset(
+                              isValidReminderOffset(num) ? num : undefined
+                            );
+                          }
+                        }}
+                        keyboardType="number-pad"
+                        maxLength={4}
+                        placeholder="Min"
+                        placeholderTextColor={COLORS.placeholder}
+                        accessibilityLabel="Custom reminder minutes"
+                        style={styles.reminderInput}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+
+                {editError ? <Text style={styles.errorText}>{editError}</Text> : null}
+
                 <View style={styles.editActions}>
                   <Pressable
                     accessibilityRole="button"
                     style={styles.saveBtn}
-                    onPress={() => submitEdit(task.id)}
+                    onPress={() => submitEdit(task)}
                   >
                     <Text style={styles.saveBtnText}>Save</Text>
                   </Pressable>
@@ -124,10 +347,26 @@ export function RoutineListView({
                     <Text style={[styles.title, task.completed && styles.titleDone]}>
                       {task.title}
                     </Text>
-                    {task.priority && <Text style={styles.timeBadgeText}>{task.priority[0].toUpperCase() + task.priority.slice(1)} priority</Text>}
-                    {timeRange ? (
-                      <View style={styles.timeBadge}>
-                        <Text style={styles.timeBadgeText}>{timeRange}</Text>
+                    {task.priority && (
+                      <Text style={styles.timeBadgeText}>
+                        {task.priority[0].toUpperCase() + task.priority.slice(1)} priority
+                      </Text>
+                    )}
+                    {timeRange || hasReminder ? (
+                      <View style={styles.badgeRow}>
+                        {timeRange ? (
+                          <View style={styles.timeBadge}>
+                            <Text style={styles.timeBadgeText}>{timeRange}</Text>
+                          </View>
+                        ) : null}
+                        {hasReminder && task.reminderOffset !== undefined ? (
+                          <View style={styles.reminderBadge}>
+                            <BellIcon size={11} color={COLORS.accent} />
+                            <Text style={styles.timeBadgeText}>
+                              {formatReminderLabel(task.reminderOffset)}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                     ) : null}
                   </View>
@@ -181,9 +420,39 @@ export function RoutineListView({
 }
 
 const styles = StyleSheet.create({
-  priorityRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  priorityRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
   priorityButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 7, backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.line, borderRadius: 6 },
   prioritySelected: { backgroundColor: COLORS.accentTint, borderColor: COLORS.accentBorder },
+  reminderEditGroup: { gap: 4 },
+  reminderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  reminderLabel: { fontSize: 11, fontWeight: '700', color: COLORS.muted },
+  clearReminderText: { fontSize: 11, fontWeight: '700', color: COLORS.accent },
+  timeBar: {
+    height: 44,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 9,
+    backgroundColor: COLORS.white,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  timeDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: COLORS.line,
+  },
+  reminderInput: {
+    minWidth: 56,
+    height: 36,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    fontSize: 12,
+    color: COLORS.ink,
+    backgroundColor: COLORS.white,
+  },
+  errorText: { fontSize: 11, color: COLORS.error, fontWeight: '600' },
   list: {
     marginTop: 4,
   },
@@ -241,8 +510,23 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     textDecorationLine: 'line-through',
   },
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
   timeBadge: {
     alignSelf: 'flex-start',
+    backgroundColor: COLORS.accentTint,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  reminderBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     backgroundColor: COLORS.accentTint,
     paddingHorizontal: 7,
     paddingVertical: 2,

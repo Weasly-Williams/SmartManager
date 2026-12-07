@@ -11,6 +11,8 @@ export interface RoutineTask {
   archived?: boolean;
   timeStart: string;
   timeEnd: string;
+  reminderOffset?: number;
+  notificationId?: string;
 }
 
 export interface TimeSlotOption {
