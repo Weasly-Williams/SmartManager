@@ -55,10 +55,20 @@ import {
   type TimeParts,
 } from '../utils/schedule';
 
+import {
+  cancelTaskNotification,
+   isValidReminderOffset,
+  scheduleTaskNotification,
+  syncTaskNotifications,
+} from '../utils/notificationService';
+
+
 interface StatusFeedback {
   text: string;
   isError: boolean;
 }
+
+
 
 export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onThemeModeChange }: {
   session: AppSession;
@@ -66,6 +76,8 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => Promise<void>;
 }) {
+  const [reminderOffset, setReminderOffset] = useState<number | undefined>(undefined);
+  const [reminderInput, setReminderInput] = useState('');
   const { colors } = useTheme();
   const styles = useThemeStyles(createStyles);
   const routineScope = routineStorageScopeFor(session);
@@ -225,107 +237,205 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
   }
 
   async function applyAssistantProposal(proposal: Proposal) {
-    const { sleep } = await loadCalendarPreferences();
-    const before = routinesRef.current;
-    const { next, undo } = prepareAssistantChanges(before, proposal, {
-      firstDay: assistantStart, lastDay: assistantEnd, bedtime: sleep.bedtime, wakeTime: sleep.wakeTime,
-    });
-    await saveAssistantTasks(before, next);
-    setLastAssistantUndo(undo);
+  const { sleep } = await loadCalendarPreferences();
+  const before = routinesRef.current;
+  const { next, undo } = prepareAssistantChanges(before, proposal, {
+    firstDay: assistantStart,
+    lastDay: assistantEnd,
+    bedtime: sleep.bedtime,
+    wakeTime: sleep.wakeTime,
+  });
+  const syncedNext = await syncTaskNotifications(before, next);
+  await saveAssistantTasks(before, syncedNext);
+  setLastAssistantUndo(undo);
+
+  const movedTask = syncedNext.find((task) => {
+    const prev = before.find((item) => item.id === task.id);
+    return prev && (prev.date !== task.date || prev.timeStart !== task.timeStart);
+  });
+  if (movedTask) {
+    setSelectedDate(normalizeNoon(new Date(`${movedTask.date}T12:00:00`)));
+    setFeedback({ text: `Rescheduled "${movedTask.title}".`, isError: false });
+  }
+}
+
+async function handleUndoAssistant() {
+  if (!lastAssistantUndo) return;
+  const before = routinesRef.current;
+  const restored = undoAssistantChanges(before, lastAssistantUndo);
+  const syncedRestored = await syncTaskNotifications(before, restored);
+  await saveAssistantTasks(before, syncedRestored);
+  setLastAssistantUndo(null);
+}
+
+  async function handleAddTask() {
+  if (!loaded) {
+    setFormError('Wait for tasks to finish loading.');
+    return;
+  }
+  if (routines.length >= MAX_ROUTINES) {
+    setFormError(`The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`);
+    return;
   }
 
-  async function handleUndoAssistant() {
-    if (!lastAssistantUndo) return;
-    const before = routinesRef.current;
-    await saveAssistantTasks(before, undoAssistantChanges(before, lastAssistantUndo));
-    setLastAssistantUndo(null);
+  const trimmedTitle = titleInput.trim();
+  if (!trimmedTitle) {
+    setFormError('Enter a task title first.');
+    return;
   }
 
-  function handleAddTask() {
-    if (!loaded) {
-      setFormError('Wait for tasks to finish loading.');
+  const startResult = fromTimeParts(hasTime ? timeStartParts : EMPTY_TIME_PARTS);
+  if (!startResult.complete) {
+    setFormError('Finish entering the From time (hour 1–12, minute 00–59, AM/PM).');
+    return;
+  }
+
+  const endResult = fromTimeParts(hasTime ? timeEndParts : EMPTY_TIME_PARTS);
+  if (!endResult.complete) {
+    setFormError('Finish entering the To time (hour 1–12, minute 00–59, AM/PM).');
+    return;
+  }
+
+  const timeValidationError = validateTimeRange(startResult.value, endResult.value);
+  if (timeValidationError) {
+    setFormError(timeValidationError);
+    return;
+  }
+  if (hasTime && reminderInput.trim() !== '') {
+    const parsedOffset = Number(reminderInput.trim());
+    if (!isValidReminderOffset(parsedOffset)) {
+      setFormError('Reminder must be a whole number between 0 and 1440 minutes.');
       return;
     }
-    if (routines.length >= MAX_ROUTINES) {
-      setFormError(`The tracker is full (${MAX_ROUTINES} tasks). Delete one before adding another.`);
-      return;
-    }
-
-    const trimmedTitle = titleInput.trim();
-    if (!trimmedTitle) {
-      setFormError('Enter a task title first.');
-      return;
-    }
-
-    const startResult = fromTimeParts(hasTime ? timeStartParts : EMPTY_TIME_PARTS);
-    if (!startResult.complete) {
-      setFormError('Finish entering the From time (hour 1–12, minute 00–59, AM/PM).');
-      return;
-    }
-
-    const endResult = fromTimeParts(hasTime ? timeEndParts : EMPTY_TIME_PARTS);
-    if (!endResult.complete) {
-      setFormError('Finish entering the To time (hour 1–12, minute 00–59, AM/PM).');
-      return;
-    }
-
-    const timeValidationError = validateTimeRange(startResult.value, endResult.value);
-    if (timeValidationError) {
-      setFormError(timeValidationError);
-      return;
-    }
-
-    const now = new Date();
-    const newTask: RoutineTask = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      title: trimmedTitle,
-      date: selectedKey,
-      completed: false,
-      createdAt: now.toISOString(),
-      rank: now.getTime(),
-      priority,
-      timeStart: startResult.value,
-      timeEnd: endResult.value,
-    };
-
-    persistNextRoutines((current) => [...current, newTask]);
-    closeAddTask();
-    setFeedback({ text: 'Task added.', isError: false });
   }
 
-  function handleToggleTask(id: string) {
-    persistNextRoutines((current) =>
-      current.map((task) =>
-        task.id === id ? { ...task, completed: !task.completed } : task
-      )
-    );
-    setFeedback((current) => current?.isError ? current : null);
+  const activeReminder = startResult.value ? reminderOffset : undefined;
+  const now = new Date();
+  const newTask: RoutineTask = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    title: trimmedTitle,
+    date: selectedKey,
+    completed: false,
+    createdAt: now.toISOString(),
+    rank: now.getTime(),
+    priority,
+    timeStart: startResult.value,
+    timeEnd: endResult.value,
+    reminderOffset: activeReminder,
+  };
+
+  let reminderStatus = '';
+  if (activeReminder !== undefined) {
+    const scheduled = await scheduleTaskNotification(newTask);
+    newTask.notificationId = scheduled.id;
+    reminderStatus = scheduled.id
+      ? ' Reminder scheduled.'
+      : scheduled.reason
+        ? ` (No reminder: ${scheduled.reason})`
+        : '';
   }
 
-  function handleEditTask(id: string, nextTitle: string, nextPriority: RoutineTask['priority']) {
-    persistNextRoutines((current) =>
-      current.map((task) => (task.id === id ? { ...task, title: nextTitle, priority: nextPriority } : task))
-    );
-    setFeedback({ text: 'Task saved.', isError: false });
+  persistNextRoutines((current) => [...current, newTask]);
+  closeAddTask();
+  setFeedback({
+    text: newTask.notificationId ? 'Task and reminder added.' : 'Task added.',
+    isError: false,
+  });
+}
+
+async function handleToggleTask(id: string) {
+  const target = routinesRef.current.find((t) => t.id === id);
+  if (!target) return;
+
+  const nextCompleted = !target.completed;
+  let nextNotificationId = target.notificationId;
+
+  if (nextCompleted && target.notificationId) {
+    await cancelTaskNotification(target.notificationId);
+    nextNotificationId = undefined;
+  } else if (!nextCompleted && target.reminderOffset !== undefined && target.timeStart) {
+    const scheduled = await scheduleTaskNotification(target);
+    nextNotificationId = scheduled.id;
   }
 
-  function handleMoveTask(id: string, direction: -1 | 1) {
-    const rankUpdates = computeReorderedRanks(dayTasks, id, direction);
-    if (!rankUpdates) return;
+  persistNextRoutines((current) =>
+    current.map((task) =>
+      task.id === id
+        ? { ...task, completed: nextCompleted, notificationId: nextNotificationId }
+        : task
+    )
+  );
+  setFeedback((current) => (current?.isError ? current : null));
+}
 
-    persistNextRoutines((current) =>
-      current.map((task) => {
-        const updatedRank = rankUpdates.get(task.id);
-        return updatedRank !== undefined ? { ...task, rank: updatedRank } : task;
-      })
-    );
-    setFeedback({ text: 'Task order saved.', isError: false });
+async function handleEditTask(
+  id: string,
+  nextTitle: string,
+  nextPriority: RoutineTask['priority'],
+  nextTimeStart: string,
+  nextTimeEnd: string,
+  nextReminderOffset?: number
+) {
+  const target = routinesRef.current.find((t) => t.id === id);
+  if (!target) return;
+
+  if (target.notificationId) {
+    await cancelTaskNotification(target.notificationId);
   }
 
-  function handleDeleteTask(id: string) {
-    persistNextRoutines((current) => current.filter((task) => task.id !== id));
-    setFeedback({ text: 'Task deleted.', isError: false });
+  const updatedTask: RoutineTask = {
+    ...target,
+    title: nextTitle,
+    priority: nextPriority,
+    timeStart: nextTimeStart,
+    timeEnd: nextTimeEnd,
+    reminderOffset: nextTimeStart ? nextReminderOffset : undefined,
+    notificationId: undefined,
+  };
+
+  let reminderStatus = '';
+  if (
+    !updatedTask.completed &&
+    !updatedTask.archived &&
+    updatedTask.reminderOffset !== undefined &&
+    updatedTask.timeStart
+  ) {
+    const scheduled = await scheduleTaskNotification(updatedTask);
+    updatedTask.notificationId = scheduled.id;
+    reminderStatus = scheduled.id
+      ? ' Reminder updated.'
+      : scheduled.reason
+        ? ` (No reminder: ${scheduled.reason})`
+        : '';
   }
+
+  persistNextRoutines((current) =>
+    current.map((task) => (task.id === id ? updatedTask : task))
+  );
+  setFeedback({ text: `Task saved.${reminderStatus}`, isError: false });
+}
+
+function handleMoveTask(id: string, direction: -1 | 1) {
+  const rankUpdates = computeReorderedRanks(dayTasks, id, direction);
+  if (!rankUpdates) return;
+
+  persistNextRoutines((current) =>
+    current.map((task) => {
+      const updatedRank = rankUpdates.get(task.id);
+      return updatedRank !== undefined ? { ...task, rank: updatedRank } : task;
+    })
+  );
+  setFeedback({ text: 'Task order saved.', isError: false });
+}
+
+function handleDeleteTask(id: string) {
+  const target = routinesRef.current.find((t) => t.id === id);
+  if (target?.notificationId) {
+    void cancelTaskNotification(target.notificationId);
+  }
+  persistNextRoutines((current) => current.filter((task) => task.id !== id));
+  setFeedback({ text: 'Task deleted.', isError: false });
+}
 
   function handleClearTimes() {
     setTimeStartParts(EMPTY_TIME_PARTS);
@@ -336,6 +446,8 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
     setIsAddTaskOpen(false);
     setTitleInput('');
     setPriority(undefined);
+    setReminderOffset(undefined);
+    setReminderInput('');
     handleClearTimes();
     setHasTime(false);
     setFormError(null);
@@ -677,6 +789,74 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
                     />
                   </View>}
                 </View>
+              {hasTime && (
+                <View style={styles.timeGroup}>
+                  <View style={styles.timeGroupHeader}>
+                    <Text style={styles.timeGroupLabel}>Remind before start (0–1440 min)</Text>
+                    {reminderOffset !== undefined && (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setReminderOffset(undefined);
+                          setReminderInput('');
+                        }}
+                      >
+                        <Text style={styles.clearTimeText}>Clear</Text>
+                      </Pressable>
+                    )}
+                  </View>
+
+                  <View style={styles.priorityRow}>
+                    {([
+                      [0, 'At start'],
+                      [15, '15m'],
+                      [60, '1h'],
+                      [1440, '1d'],
+                    ] as const).map(([mins, label]) => (
+                      <Pressable
+                        key={mins}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: reminderOffset === mins }}
+                        style={[
+                          styles.priorityOption,
+                          reminderOffset === mins && styles.navTabSelected,
+                        ]}
+                        onPress={() => {
+                          if (reminderOffset === mins) {
+                            setReminderOffset(undefined);
+                            setReminderInput('');
+                          } else {
+                            setReminderOffset(mins);
+                            setReminderInput(String(mins));
+                          }
+                        }}
+                      >
+                        <Text style={styles.countText}>{label}</Text>
+                      </Pressable>
+                    ))}
+
+                    <TextInput
+                      value={reminderInput}
+                      onChangeText={(raw) => {
+                        const digits = raw.replace(/\D/g, '');
+                        setReminderInput(digits);
+                        if (!digits) {
+                          setReminderOffset(undefined);
+                        } else {
+                          const num = Number(digits);
+                          setReminderOffset(isValidReminderOffset(num) ? num : undefined);
+                        }
+                      }}
+                      keyboardType="number-pad"
+                      maxLength={4}
+                      placeholder="Custom min"
+                      placeholderTextColor={colors.placeholder}
+                      accessibilityLabel="Custom reminder minutes before task"
+                      style={[styles.titleInput, { flex: 1, height: 36, paddingHorizontal: 10 }]}
+                    />
+                  </View>
+                </View>
+              )}
 
                 {formError ? (
                   <Text accessibilityRole="alert" style={[styles.statusText, styles.statusError]}>
