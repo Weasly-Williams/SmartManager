@@ -13,8 +13,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  AssistantIcon,
   CalendarIcon,
   ListIcon,
+  PersonIcon,
   PlusIcon,
 } from '../components/Icons';
 import { AssistantChat } from '../components/AssistantChat';
@@ -28,7 +30,10 @@ import { RoutineListView } from '../components/RoutineListView';
 import { SegmentedTimeInput } from '../components/SegmentedTimeInput';
 import { TimelineView } from '../components/TimelineView';
 import { loadRoutines, saveRoutines } from '../storage/routineStorage';
-import { COLORS } from '../theme/colors';
+import { routineStorageScopeFor } from '../storage/routineStorageKey';
+import type { AppSession } from '../storage/authSession';
+import { useTheme, useThemeStyles, type ThemeMode } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import type { RoutineTask, ViewMode } from '../types/routine';
 import {
   EMPTY_TIME_PARTS,
@@ -55,7 +60,15 @@ interface StatusFeedback {
   isError: boolean;
 }
 
-export function UpcomingSevenDaysScreen() {
+export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onThemeModeChange }: {
+  session: AppSession;
+  onSignOut: () => Promise<void>;
+  themeMode: ThemeMode;
+  onThemeModeChange: (mode: ThemeMode) => Promise<void>;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemeStyles(createStyles);
+  const routineScope = routineStorageScopeFor(session);
   const [today, setToday] = useState<Date>(() => normalizeNoon(new Date()));
   const [requestedDate, setSelectedDate] = useState<Date>(() => normalizeNoon(new Date()));
   const [reviewedDay, setReviewedDay] = useState<string | null>();
@@ -85,11 +98,14 @@ export function UpcomingSevenDaysScreen() {
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const routinesRef = useRef<RoutineTask[]>([]);
   const [lastAssistantUndo, setLastAssistantUndo] = useState<AssistantUndo | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [customizationOpen, setCustomizationOpen] = useState(false);
+  const [themeError, setThemeError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    loadRoutines()
+    loadRoutines(routineScope)
       .then((items) => {
         if (cancelled) return;
         routinesRef.current = items;
@@ -109,7 +125,7 @@ export function UpcomingSevenDaysScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [routineScope]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -137,7 +153,7 @@ export function UpcomingSevenDaysScreen() {
     const next = updater(routinesRef.current);
     routinesRef.current = next;
     setRoutines(next);
-    const save = writeQueueRef.current.then(() => saveRoutines(next));
+    const save = writeQueueRef.current.then(() => saveRoutines(next, routineScope));
     writeQueueRef.current = save.catch(() => {
       setFeedback({ text: 'Could not save changes locally.', isError: true });
     });
@@ -332,13 +348,32 @@ export function UpcomingSevenDaysScreen() {
     setIsAddTaskOpen(true);
   }
 
+  async function handleSignOut() {
+    setAccountError(null);
+    try {
+      await onSignOut();
+    } catch {
+      setAccountError('Could not update your sign-in status. Please try again.');
+    }
+  }
+
+  async function handleThemeChange(mode: ThemeMode) {
+    setThemeError(null);
+    try {
+      await onThemeModeChange(mode);
+      setCustomizationOpen(false);
+    } catch {
+      setThemeError('Could not save your appearance preference. The theme is applied for now.');
+    }
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {viewMode !== 'assistant' && <View style={styles.calendarCard}>
+        {(viewMode === 'list' || viewMode === 'calendar') && <View style={styles.calendarCard}>
           <View style={styles.daysGrid}>
             {upcomingDays.map((day) => {
               const key = dateKey(day);
@@ -452,8 +487,80 @@ export function UpcomingSevenDaysScreen() {
             <AssistantChat tasks={activeRoutines} firstDay={assistantStart} lastDay={assistantEnd} onApply={applyAssistantProposal} onUndo={lastAssistantUndo ? handleUndoAssistant : undefined} />
           </View>
         )}
+        <View style={[styles.flex, viewMode !== 'account' && styles.hidden]}>
+          <View style={styles.accountContent}>
+            <View style={styles.accountCard}>
+              <View style={styles.accountAvatar}><PersonIcon size={28} color={colors.accent} /></View>
+              <Text accessibilityRole="header" style={styles.accountTitle}>Account</Text>
+              <Text style={styles.accountStatus}>
+                {session.kind === 'account' ? 'Signed in' : 'Continuing as a guest'}
+              </Text>
+              {session.kind === 'account' ? (
+                <>
+                  <Text style={styles.accountName}>{session.user.name}</Text>
+                  <Text style={styles.accountEmail}>{session.user.email}</Text>
+                  {/* Appearance is account-specific; guest sessions keep the standard light theme. */}
+                  <View style={styles.customization}>
+                    <Text style={styles.customizationLabel}>Customization</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: customizationOpen }}
+                      onPress={() => setCustomizationOpen((open) => !open)}
+                      style={({ pressed }) => [styles.themeDropdown, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.themeDropdownText}>
+                        {themeMode === 'dark' ? 'Dark mode' : 'Light mode'}
+                      </Text>
+                      <Text style={styles.themeDropdownArrow}>{customizationOpen ? '▴' : '▾'}</Text>
+                    </Pressable>
+                    {customizationOpen ? (
+                      <View style={styles.themeOptions}>
+                        {(['light', 'dark'] as const).map((mode) => (
+                          <Pressable
+                            key={mode}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: themeMode === mode }}
+                            onPress={() => void handleThemeChange(mode)}
+                            style={({ pressed }) => [
+                              styles.themeOption,
+                              themeMode === mode && styles.themeOptionSelected,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={[
+                              styles.themeOptionText,
+                              themeMode === mode && styles.themeOptionTextSelected,
+                            ]}>
+                              {mode === 'light' ? 'Light mode' : 'Dark mode'}
+                            </Text>
+                            {themeMode === mode ? <Text style={styles.themeCheck}>✓</Text> : null}
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
+                    {themeError ? <Text accessibilityRole="alert" style={styles.accountError}>{themeError}</Text> : null}
+                  </View>
+                </>
+              ) : (
+                <Text style={styles.accountDescription}>
+                  Your tasks are saved on this device. Sign in or create an account to use an account.
+                </Text>
+              )}
+              {accountError ? <Text accessibilityRole="alert" style={styles.accountError}>{accountError}</Text> : null}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleSignOut()}
+                style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.accountButtonText}>
+                  {session.kind === 'account' ? 'Log out' : 'Sign in or create account'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
         <View style={styles.bottomNav}>
-          {([['list', 'List'], ['calendar', 'Calendar'], ['assistant', 'Assistant']] as const).map(([mode, label]) => (
+          {([['list', 'List'], ['calendar', 'Calendar'], ['assistant', 'Assistant'], ['account', 'Account']] as const).map(([mode, label]) => (
             <Pressable
               key={mode}
               accessibilityRole="tab"
@@ -461,8 +568,10 @@ export function UpcomingSevenDaysScreen() {
               onPress={() => { if (mode === 'assistant') setHasOpenedAssistant(true); setViewMode(mode); }}
               style={({ pressed }) => [styles.navTab, viewMode === mode && styles.navTabSelected, pressed && styles.pressed]}
             >
-              {mode === 'list' && <ListIcon />}
-              {mode === 'calendar' && <CalendarIcon />}
+              {mode === 'list' && <ListIcon color={viewMode === mode ? colors.accent : colors.ink} />}
+              {mode === 'calendar' && <CalendarIcon color={viewMode === mode ? colors.accent : colors.ink} />}
+              {mode === 'assistant' && <AssistantIcon color={viewMode === mode ? colors.accent : colors.ink} />}
+              {mode === 'account' && <PersonIcon color={viewMode === mode ? colors.accent : colors.ink} />}
               <Text style={[styles.navLabel, viewMode === mode && styles.navLabelSelected]}>{label}</Text>
             </Pressable>
           ))}
@@ -519,7 +628,7 @@ export function UpcomingSevenDaysScreen() {
                   onChangeText={setTitleInput}
                   maxLength={MAX_TITLE_LENGTH}
                   placeholder="Add a task for this day"
-                  placeholderTextColor={COLORS.placeholder}
+                  placeholderTextColor={colors.placeholder}
                   returnKeyType="done"
                   onSubmitEditing={handleAddTask}
                   accessibilityLabel="Task title"
@@ -596,10 +705,10 @@ export function UpcomingSevenDaysScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: colors.bg,
   },
   flex: {
     flex: 1,
@@ -611,23 +720,45 @@ const styles = StyleSheet.create({
     maxWidth: 960,
     alignSelf: 'center',
     paddingHorizontal: 6,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
   },
   listContent: { paddingBottom: 12 },
   hidden: { display: 'none' },
-  restoreButton: { alignSelf: 'flex-start', padding: 8, marginTop: 4, backgroundColor: COLORS.surfaceMuted, borderRadius: 6 },
+  restoreButton: { alignSelf: 'flex-start', padding: 8, marginTop: 4, backgroundColor: colors.surfaceMuted, borderRadius: 6 },
   priorityRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  priorityOption: { padding: 8, borderWidth: 1, borderColor: COLORS.line, borderRadius: 7 },
-  bottomNav: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.surface, paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
-  navTab: { flex: 1, minHeight: 44, flexDirection: 'row', gap: 5, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
-  navTabSelected: { backgroundColor: COLORS.accentTint },
-  navLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
-  navLabelSelected: { color: COLORS.error, fontWeight: '800' },
+  priorityOption: { padding: 8, borderWidth: 1, borderColor: colors.line, borderRadius: 7 },
+  bottomNav: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.surface, paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
+  navTab: { flex: 1, minHeight: 52, flexDirection: 'column', gap: 3, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
+  navTabSelected: { backgroundColor: colors.accentTint },
+  navLabel: { color: colors.ink, fontSize: 11, fontWeight: '600' },
+  navLabelSelected: { color: colors.accent, fontWeight: '800' },
+  accountContent: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  accountCard: { width: '100%', maxWidth: 460, alignItems: 'center', padding: 24, gap: 12, borderWidth: 1, borderColor: colors.cardBorder, borderRadius: 20, backgroundColor: colors.surface },
+  accountAvatar: { width: 58, height: 58, borderRadius: 29, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentTint },
+  accountTitle: { color: colors.ink, fontSize: 22, fontWeight: '800' },
+  accountStatus: { color: colors.muted, fontSize: 13, fontWeight: '700' },
+  accountName: { color: colors.ink, fontSize: 17, fontWeight: '700', marginTop: 6 },
+  accountEmail: { color: colors.muted, fontSize: 14 },
+  accountDescription: { color: colors.muted, fontSize: 14, lineHeight: 21, textAlign: 'center', marginVertical: 4 },
+  accountError: { color: colors.error, fontSize: 13, textAlign: 'center' },
+  accountButton: { width: '100%', minHeight: 46, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16, marginTop: 6, borderRadius: 11, backgroundColor: colors.accent },
+  accountButtonText: { color: colors.white, fontWeight: '800', fontSize: 14 },
+  customization: { width: '100%', gap: 8, marginTop: 10 },
+  customizationLabel: { color: colors.muted, fontSize: 13, fontWeight: '700' },
+  themeDropdown: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 13, borderWidth: 1, borderColor: colors.line, borderRadius: 10, backgroundColor: colors.surfaceMuted },
+  themeDropdownText: { color: colors.ink, fontSize: 14, fontWeight: '700' },
+  themeDropdownArrow: { color: colors.muted, fontSize: 17, fontWeight: '700' },
+  themeOptions: { borderWidth: 1, borderColor: colors.line, borderRadius: 10, overflow: 'hidden', backgroundColor: colors.surface },
+  themeOption: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 13 },
+  themeOptionSelected: { backgroundColor: colors.accentTint },
+  themeOptionText: { color: colors.ink, fontSize: 14 },
+  themeOptionTextSelected: { color: colors.accent, fontWeight: '800' },
+  themeCheck: { color: colors.accent, fontWeight: '800' },
   plusBtn: {
     width: 36,
     height: 36,
     borderRadius: 9,
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -640,9 +771,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     borderWidth: 1,
-    borderColor: COLORS.borderSoft,
+    borderColor: colors.borderSoft,
     borderRadius: 12,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: colors.surfaceMuted,
     paddingVertical: 3,
     paddingHorizontal: 1,
     alignItems: 'center',
@@ -650,50 +781,50 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   dayCardSelected: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
-    shadowColor: COLORS.accent,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+    shadowColor: colors.accent,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.25,
     shadowRadius: 10,
     elevation: 3,
   },
   dayCardComplete: {
-    backgroundColor: '#dff4e6',
-    borderColor: '#8cc5a0',
+    backgroundColor: colors.completeBg,
+    borderColor: colors.completeBorder,
   },
   dayCardCompleteSelected: {
-    backgroundColor: '#237247',
-    borderColor: '#237247',
-    shadowColor: '#237247',
+    backgroundColor: colors.completeSelected,
+    borderColor: colors.completeSelected,
+    shadowColor: colors.completeSelected,
   },
   completeText: {
-    color: '#215c39',
+    color: colors.completeText,
   },
   dayCardTodayOutline: {
-    borderColor: COLORS.accentBorder,
+    borderColor: colors.accentBorder,
   },
   weekday: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.weekday,
+    color: colors.weekday,
   },
   dateNumber: {
     fontSize: 15,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
     marginVertical: 0,
   },
   dayBottom: {
     fontSize: 9,
     fontWeight: '700',
-    color: COLORS.subMuted,
+    color: colors.subMuted,
   },
   selectedText: {
-    color: COLORS.white,
+    color: colors.white,
   },
   selectedTextSoft: {
-    color: 'rgba(255, 255, 255, 0.88)',
+    color: colors.selectedTextSoft,
   },
   detailsCard: {
     flex: 1,
@@ -712,11 +843,11 @@ const styles = StyleSheet.create({
   detailsTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
     letterSpacing: -0.3,
   },
   countText: {
-    color: COLORS.muted,
+    color: colors.muted,
     fontSize: 12,
     fontWeight: '700',
     marginTop: 2,
@@ -726,8 +857,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.white,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
     height: 34,
     borderRadius: 8,
     paddingHorizontal: 7,
@@ -735,13 +866,13 @@ const styles = StyleSheet.create({
   viewToggleText: {
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   modalOverlay: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(32, 36, 31, 0.46)',
+    backgroundColor: colors.overlay,
     padding: 16,
   },
   modalCard: {
@@ -749,7 +880,7 @@ const styles = StyleSheet.create({
     maxWidth: 420,
     maxHeight: '100%',
     borderRadius: 20,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     overflow: 'hidden',
   },
   modalContent: {
@@ -772,12 +903,12 @@ const styles = StyleSheet.create({
   titleInput: {
     height: 44,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 11,
     paddingHorizontal: 14,
     fontSize: 14,
-    color: COLORS.ink,
-    backgroundColor: COLORS.white,
+    color: colors.ink,
+    backgroundColor: colors.surface,
   },
   timeGroup: {
     gap: 5,
@@ -791,31 +922,31 @@ const styles = StyleSheet.create({
   timeGroupLabel: {
     fontSize: 11,
     fontWeight: '700',
-    color: COLORS.muted,
+    color: colors.muted,
   },
   clearTimeText: {
     fontSize: 11,
     fontWeight: '700',
-    color: COLORS.accent,
+    color: colors.accent,
   },
   timeBar: {
     height: 44,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: colors.line,
     borderRadius: 11,
-    backgroundColor: COLORS.white,
+    backgroundColor: colors.surface,
     flexDirection: 'row',
     alignItems: 'center',
   },
   timeDivider: {
     width: 1,
     height: 22,
-    backgroundColor: COLORS.line,
+    backgroundColor: colors.line,
   },
   addBtn: {
     height: 44,
     borderRadius: 11,
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -823,17 +954,17 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
   addBtnText: {
-    color: COLORS.white,
+    color: colors.white,
     fontSize: 13,
     fontWeight: '700',
   },
   statusText: {
     fontSize: 12,
-    color: COLORS.statusText,
+    color: colors.statusText,
     marginBottom: 6,
   },
   statusError: {
-    color: COLORS.error,
+    color: colors.error,
   },
   pressed: {
     opacity: 0.78,

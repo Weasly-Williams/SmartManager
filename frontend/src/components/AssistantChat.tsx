@@ -1,7 +1,8 @@
 import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { loadCalendarPreferences } from '../storage/calendarPreferences';
-import { COLORS } from '../theme/colors';
+import { useThemeStyles } from '../theme/ThemeContext';
+import type { ThemeColors } from '../theme/colors';
 import type { RoutineTask } from '../types/routine';
 import { scheduleContext, type Proposal } from '../utils/assistantChanges';
 import { dateKey, formatMinutes24, formatTimeRange } from '../utils/schedule';
@@ -14,6 +15,7 @@ export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
   onApply: (proposal: Proposal) => Promise<void>;
   onUndo?: () => Promise<void>;
 }) {
+  const styles = useThemeStyles(createStyles);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<Turn[]>([]);
@@ -148,26 +150,26 @@ export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
   );
 }
 
-const styles = StyleSheet.create({
-  shell: { flex: 1, width: '100%', maxWidth: 960, alignSelf: 'center', backgroundColor: COLORS.surface },
-  header: { padding: 12, borderBottomWidth: 1, borderBottomColor: COLORS.line, gap: 4 },
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
+  shell: { flex: 1, width: '100%', maxWidth: 960, alignSelf: 'center', backgroundColor: colors.surface },
+  header: { padding: 12, borderBottomWidth: 1, borderBottomColor: colors.line, gap: 4 },
   headingRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  privacy: { fontSize: 13, color: COLORS.error, padding: 5 },
-  title: { fontSize: 17, fontWeight: '800', color: COLORS.ink },
+  privacy: { fontSize: 13, color: colors.accent, padding: 5 },
+  title: { fontSize: 17, fontWeight: '800', color: colors.ink },
   thread: { flex: 1 },
   threadContent: { padding: 12, gap: 10 },
-  note: { color: COLORS.statusText, fontSize: 14, lineHeight: 20 },
-  bubble: { alignSelf: 'flex-start', maxWidth: '92%', backgroundColor: COLORS.surfaceHover, color: COLORS.ink, borderRadius: 9, padding: 10, lineHeight: 20 },
-  user: { alignSelf: 'flex-end', backgroundColor: COLORS.accentTint },
-  option: { borderWidth: 1, borderColor: COLORS.line, borderRadius: 8, padding: 8, gap: 3 },
-  optionSelected: { borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentTint },
-  optionTitle: { fontSize: 14, fontWeight: '700', color: COLORS.ink },
-  proposal: { padding: 9, gap: 6, borderWidth: 1, borderColor: COLORS.accentBorder, borderRadius: 10 },
+  note: { color: colors.statusText, fontSize: 14, lineHeight: 20 },
+  bubble: { alignSelf: 'flex-start', maxWidth: '92%', backgroundColor: colors.surfaceHover, color: colors.ink, borderRadius: 9, padding: 10, lineHeight: 20 },
+  user: { alignSelf: 'flex-end', backgroundColor: colors.accentTint },
+  option: { borderWidth: 1, borderColor: colors.line, borderRadius: 8, padding: 8, gap: 3 },
+  optionSelected: { borderColor: colors.accentBorder, backgroundColor: colors.accentTint },
+  optionTitle: { fontSize: 14, fontWeight: '700', color: colors.ink },
+  proposal: { padding: 9, gap: 6, borderWidth: 1, borderColor: colors.accentBorder, borderRadius: 10 },
   row: { padding: 8, flexDirection: 'row', gap: 6, alignItems: 'center' },
-  button: { minHeight: 44, paddingHorizontal: 12, justifyContent: 'center', borderRadius: 8, backgroundColor: COLORS.error },
-  buttonText: { color: COLORS.white, fontWeight: '700' },
+  button: { minHeight: 44, paddingHorizontal: 12, justifyContent: 'center', borderRadius: 8, backgroundColor: colors.accent },
+  buttonText: { color: colors.white, fontWeight: '700' },
   secondary: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
   disabled: { opacity: 0.5 },
-  status: { paddingHorizontal: 10, color: COLORS.statusText },
-  input: { flex: 1, minHeight: 44, paddingHorizontal: 10, borderColor: COLORS.line, borderWidth: 1, borderRadius: 8, color: COLORS.ink },
+  status: { paddingHorizontal: 10, color: colors.statusText },
+  input: { flex: 1, minHeight: 44, paddingHorizontal: 10, borderColor: colors.line, borderWidth: 1, borderRadius: 8, color: colors.ink },
 });
