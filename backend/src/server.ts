@@ -1,9 +1,9 @@
 import 'dotenv/config';
 import cors from 'cors';
-import express from 'express';
+import express, { type Request } from 'express';
 import { randomBytes } from 'node:crypto';
 import mysql, { type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
-import { createAuthRouter, type AuthRepository, type AuthUserRecord } from './authApi.js';
+import { createAuthRouter, requireAccount, type AuthRepository, type AuthUserRecord } from './authApi.js';
 import { createAssistantRouter } from './assistantApi.js';
 import type { Task } from './taskSorter.js';
 
@@ -20,7 +20,15 @@ const pool = mysql.createPool({
 });
 
 app.disable('x-powered-by');
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:8081' }));
+const configuredOrigin = process.env.CORS_ORIGIN || 'http://localhost:8081';
+app.use(cors<Request>((req, callback) => {
+  const origin = req.get('Origin');
+  const page = origin ? URL.parse(origin) : null;
+  const sameHostDevelopment = process.env.NODE_ENV !== 'production' &&
+    page?.protocol === 'http:' && page.hostname === req.hostname.toLowerCase();
+
+  callback(null, { origin: origin === configuredOrigin || sameHostDevelopment });
+}));
 app.use(express.json({ limit: '1mb' }));
 
 let authSchemaReady: Promise<void> | null = null;
@@ -91,15 +99,17 @@ const authRepository: AuthRepository = {
   },
 };
 
-const tokenSecret = process.env.AUTH_TOKEN_SECRET ??
-  (process.env.NODE_ENV === 'production' ? '' : randomBytes(32).toString('hex'));
+const production = process.env.NODE_ENV === 'production';
+const tokenSecret = process.env.AUTH_TOKEN_SECRET?.trim() ||
+  (production ? '' : randomBytes(32).toString('hex'));
 // Production sessions must use a stable deployment secret; the development fallback changes on restart.
-if (!tokenSecret) throw new Error('AUTH_TOKEN_SECRET must be set in production.');
+if (production && tokenSecret.length < 32) throw new Error('AUTH_TOKEN_SECRET must be at least 32 characters in production.');
 app.use('/api/auth', createAuthRouter(authRepository, tokenSecret));
 
 app.use('/api/assistant', createAssistantRouter({
   apiKey: process.env.OPENAI_API_KEY,
   model: process.env.OPENAI_MODEL,
+  requireSession: production ? requireAccount(authRepository, tokenSecret) : undefined,
 }));
 
 app.get('/api/health', (_req, res) => {

@@ -2,7 +2,7 @@ name: Smart Manager CI Pipeline
 
 on:
   push:
-    branches: [main, 'Arsen/ai-assistant']
+    branches: ['**']
   pull_request:
     branches: [main]
 
@@ -11,12 +11,31 @@ permissions:
 
 jobs:
   test:
-    name: Backend and frontend checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Feature checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check tracked files for OpenAI credentials
+        shell: bash
+        run: |
+          set +e
+          git grep -q -I -E 'sk-(proj-|svcacct-)?[A-Za-z0-9_-]{32,}|^[[:blank:]]*OPENAI_API_KEY[[:blank:]]*=[[:blank:]]*[^[:space:]#]'
+          result=$?
+          set -e
+          if [ "$result" -eq 0 ]; then
+            echo 'Potential OpenAI credential found in tracked files.'
+            exit 1
+          fi
+          if [ "$result" -ne 1 ]; then exit "$result"; fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -28,8 +47,20 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      - name: Run regression tests
-        run: npm test
+      - name: Test AI Assistant and security controls
+        run: npm run test:ai
+
+      - name: Test frontend and scheduling
+        run: npm run test:ui
+
+      - name: Test authentication and session security
+        run: npm run test:auth
+
+      - name: Test notifications
+        run: npm run test:notifications
+
+      - name: Test backend scheduling
+        run: npm run test:scheduling
 
       - name: Type-check both workspaces
         run: npm run typecheck
@@ -37,12 +68,37 @@ jobs:
       - name: Lint frontend
         run: npm run lint
 
+      - name: Build backend
+        run: npm run build:backend
+
+      - name: Bundle web app
+        env:
+          EXPO_PUBLIC_API_URL: ${{ vars.DEMO_API_URL }}
+        run: npm exec --workspace frontend -- expo export --platform web
+
+      - name: Save configured demo web build
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEMO_API_URL != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-manager-web
+          path: frontend/dist
+          if-no-files-found: error
+
   deploy-backend:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: backend-production-deploy
+      cancel-in-progress: false
     steps:
       - name: Trigger Render deployment
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo 'Render deployment skipped because RENDER_DEPLOY_HOOK_URL is not configured.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 30 -o /dev/null -X POST "$RENDER_DEPLOY_HOOK_URL"

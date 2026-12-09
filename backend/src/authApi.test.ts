@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -127,5 +128,50 @@ describe('authentication API', () => {
     expect(await response.json()).toMatchObject({
       error: 'The account database is unavailable. Start MySQL and check the backend database settings.',
     });
+  });
+
+  test('rejects expired, tampered, and deleted-account sessions', async () => {
+    const registered = await fetch(`${baseUrl}/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Taylor', email: 'taylor@example.com', password: 'long-enough-password' }),
+    });
+    const { token } = await registered.json() as { token: string };
+    const request = (credential: string) => fetch(`${baseUrl}/me`, { headers: { Authorization: `Bearer ${credential}` } });
+    const [payload, signature] = token.split('.');
+    const tampered = (signature[0] === 'a' ? 'b' : 'a') + signature.slice(1);
+    expect((await request(`${payload}.${tampered}`)).status).toBe(401);
+    const expired = Buffer.from(JSON.stringify({ sub: '1', exp: 1 })).toString('base64url');
+    const signedExpired = createHmac('sha256', 'test-secret').update(expired).digest('base64url');
+    expect((await request(`${expired}.${signedExpired}`)).status).toBe(401);
+    users.clear();
+    expect((await request(token)).status).toBe(401);
+  });
+
+  test('bounds concurrent credential work and releases slots when requests finish', async () => {
+    let release!: (user: AuthUserRecord | null) => void;
+    let started!: () => void;
+    const blocked = new Promise<AuthUserRecord | null>((resolve) => { release = resolve; });
+    const filled = new Promise<void>((resolve) => { started = resolve; });
+    let lookups = 0;
+    jest.spyOn(repository, 'findByEmail').mockImplementation(async () => {
+      if (++lookups === 4) started();
+      return blocked;
+    });
+    const login = () => fetch(`${baseUrl}/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'taylor@example.com', password: 'long-enough-password' }),
+    });
+    const inFlight = Promise.all(Array.from({ length: 4 }, login));
+    try {
+      await filled;
+      const limited = await login();
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('Retry-After')).toBe('60');
+      expect(lookups).toBe(4);
+    } finally {
+      release(null);
+      await inFlight;
+    }
+    expect((await login()).status).toBe(401);
   });
 });

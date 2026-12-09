@@ -2,14 +2,24 @@
   "name": "smart-manager",
   "version": "0.1.0",
   "private": true,
-  "workspaces": ["frontend", "backend"],
-  "engines": { "node": ">=24.14.0 <25" },
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "engines": {
+    "node": ">=24.14.0 <25"
+  },
   "scripts": {
     "test": "npm run test:backend && npm run test:frontend",
     "test:backend": "npm run test --workspace backend -- --runInBand --roots src",
     "test:frontend": "npm run test --workspace frontend",
     "test:ai": "npm run test --workspace backend -- --runInBand --roots src --verbose --runTestsByPath src/aiAssistant.test.ts src/assistantApi.test.ts",
+    "test:auth": "npm run test --workspace backend -- --runInBand --runTestsByPath src/authApi.test.ts",
+    "test:ui": "npm run test:ui --workspace frontend",
+    "test:notifications": "npm run test:notifications --workspace frontend && npm run test --workspace backend -- --runInBand --runTestsByPath src/setReminder.test.ts",
+    "test:scheduling": "npm run test --workspace backend -- --runInBand --runTestsByPath src/timeConflict.test.ts src/taskSorter.test.ts",
     "dev:frontend": "npm run start --workspace frontend",
+    "dev:web": "npm run start --workspace frontend -- --web --localhost",
     "dev:backend": "npm run dev --workspace backend",
     "android": "npm run android --workspace frontend",
     "ios": "npm run ios --workspace frontend",
@@ -20,5 +30,9 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:logs": "docker compose logs -f mysql"
+  },
+  "dependencies": {
+    "react-dom": "19.3.0",
+    "react-native-web": "^0.21.4"
   }
 }

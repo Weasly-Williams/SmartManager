@@ -1,5 +1,6 @@
 import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { API_URL } from '../services/apiUrl';
 import { loadCalendarPreferences } from '../storage/calendarPreferences';
 import { useThemeStyles } from '../theme/ThemeContext';
 import type { ThemeColors } from '../theme/colors';
@@ -8,12 +9,12 @@ import { scheduleContext, type Proposal } from '../utils/assistantChanges';
 import { dateKey, formatMinutes24, formatTimeRange } from '../utils/schedule';
 
 type Turn = { role: 'user' | 'assistant'; text: string };
-const API = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '');
 
-export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
+export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo, accountToken }: {
   tasks: readonly RoutineTask[]; firstDay: string; lastDay: string;
   onApply: (proposal: Proposal) => Promise<void>;
   onUndo?: () => Promise<void>;
+  accountToken?: string;
 }) {
   const styles = useThemeStyles(createStyles);
   const [showPrivacy, setShowPrivacy] = useState(false);
@@ -27,13 +28,16 @@ export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
 
   async function request(body: object) {
-    if (!API) throw new Error('Set the app’s API address first.');
+    if (!API_URL) throw new Error('Set the app’s API address first.');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 65000);
     try {
-      const response = await fetch(API + '/api/assistant/chat', {
+      const response = await fetch(API_URL + '/api/assistant/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accountToken && API_URL?.startsWith('https:') ? { Authorization: `Bearer ${accountToken}` } : {}),
+        },
         body: JSON.stringify(body), signal: controller.signal,
       }).catch((error: unknown) => {
         if (controller.signal.aborted) throw new Error('The Assistant took too long. Your message is still here; tap Send to try again.');

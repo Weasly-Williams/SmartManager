@@ -56,6 +56,28 @@ test('computeReminderDate returns null for missing or invalid inputs', () => {
   assert.equal(computeReminderDate('2026-12-07', '09:00', 2000), null);
 });
 
+test('impossible calendar dates do not silently schedule alerts on another day', () => {
+  for (const date of ['2026-02-29', '2026-04-31', '2026-13-01', '2026-12-07-extra', '2026-1-03']) {
+    assert.equal(computeReminderDate(date, '09:00', 0), null);
+  }
+  assert.equal(computeReminderDate('2028-02-29', '09:00', 0)?.getDate(), 29);
+});
+
+test('reminder lead time is elapsed minutes even across a daylight-saving change', () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = 'America/Chicago';
+  try {
+    assert.equal(computeReminderDate('2026-03-08', '02:30', 0), null);
+    const start = computeReminderDate('2026-03-08', '03:30', 0);
+    const reminder = computeReminderDate('2026-03-08', '03:30', 60);
+    assert.equal(start.getTime() - reminder.getTime(), 3600000);
+    assert.equal(reminder.getHours(), 1);
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
 test('isReminderEligible only allows active timed tasks with valid offsets', () => {
   const baseTask = {
     completed: false,

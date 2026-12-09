@@ -20,4 +20,8 @@ test('test_edge_exceeding_max_offset', () => {
     expect(setReminder(1441)).toBe(false);
 });
 
+test.each([0.5, NaN, Infinity])('rejects invalid numeric offsets (%s)', (offset) => {
+    expect(setReminder(offset)).toBe(false);
+});
+
 });

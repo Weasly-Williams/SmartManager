@@ -1,10 +1,12 @@
 import { createHmac, randomBytes, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 
 const scrypt = promisify(nodeScrypt);
 // Sessions are short-lived bearer credentials; the client must sign in again after seven days.
 const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7;
+const DUMMY_PASSWORD_SALT = randomBytes(16).toString('hex');
+const DUMMY_PASSWORD_HASH = '00'.repeat(64);
 // Only known connection/availability failures are reported as a recoverable database outage.
 const DATABASE_UNAVAILABLE_CODES = new Set([
   'ECONNREFUSED',
@@ -130,12 +132,51 @@ function authResponse(user: AuthUserRecord, secret: string) {
   return { ...createToken(user.id, secret, Date.now()), user: publicUser(user) };
 }
 
+export function requireAccount(repository: AuthRepository, tokenSecret: string): RequestHandler {
+  return async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const token = bearerToken(req.get('authorization'));
+    const userId = token ? verifyToken(token, tokenSecret, Date.now()) : null;
+    if (!userId) {
+      res.status(401).json({ error: 'Sign in again to continue.' });
+      return;
+    }
+    try {
+      const user = await repository.findById(userId);
+      if (!user) {
+        res.status(401).json({ error: 'Sign in again to continue.' });
+        return;
+      }
+      res.locals.user = publicUser(user);
+      next();
+    } catch (error) {
+      console.error('Account lookup failed:', error);
+      res.status(isDatabaseUnavailable(error) ? 503 : 500).json({ error: 'Could not load your account. Please try again.' });
+    }
+  };
+}
+
 export function createAuthRouter(repository: AuthRepository, tokenSecret: string): Router {
   /**
    * Inject persistence and signing configuration so the HTTP routes can be
    * exercised with a fake repository, without requiring a live database.
    */
   const router = Router();
+  const credentialChecks: number[] = [];
+  let activeChecks = 0;
+  router.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
+  function allowCredentialCheck(): boolean {
+    const now = Date.now();
+    while (credentialChecks.length && credentialChecks[0] <= now - 60000) credentialChecks.shift();
+    if (activeChecks >= 4 || credentialChecks.length >= 60) return false;
+    credentialChecks.push(now);
+    activeChecks++;
+    return true;
+  }
 
   // Validate and normalize user input before persistence; never return stored credentials.
   router.post('/register', async (req, res) => {
@@ -147,6 +188,10 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
       return;
     }
 
+    if (!allowCredentialCheck()) {
+      res.set('Retry-After', '60').status(429).json({ error: 'Too many account requests. Try again shortly.' });
+      return;
+    }
     try {
       const email = body.email.trim().toLowerCase();
       const salt = randomBytes(16).toString('hex');
@@ -168,6 +213,8 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
         return;
       }
       res.status(500).json({ error: 'Could not create your account. Please try again.' });
+    } finally {
+      activeChecks--;
     }
   });
 
@@ -180,11 +227,14 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
       return;
     }
 
+    if (!allowCredentialCheck()) {
+      res.set('Retry-After', '60').status(429).json({ error: 'Too many account requests. Try again shortly.' });
+      return;
+    }
     try {
       const user = await repository.findByEmail(body.email.trim().toLowerCase());
-      const valid = user
-        ? await checkPassword(body.password, user.passwordSalt, user.passwordHash)
-        : false;
+      const valid = await checkPassword(body.password, user?.passwordSalt ?? DUMMY_PASSWORD_SALT,
+        user?.passwordHash ?? DUMMY_PASSWORD_HASH);
       if (!user || !valid) {
         res.status(401).json({ error: 'Email or password is incorrect.' });
         return;
@@ -197,28 +247,14 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
         return;
       }
       res.status(500).json({ error: 'Could not sign in. Please try again.' });
+    } finally {
+      activeChecks--;
     }
   });
 
   // A valid signature and unexpired token are not enough if the account was deleted.
-  router.get('/me', async (req, res) => {
-    const token = bearerToken(req.get('authorization'));
-    const userId = token ? verifyToken(token, tokenSecret, Date.now()) : null;
-    if (!userId) {
-      res.status(401).json({ error: 'Sign in again to continue.' });
-      return;
-    }
-    try {
-      const user = await repository.findById(userId);
-      if (!user) {
-        res.status(401).json({ error: 'Sign in again to continue.' });
-        return;
-      }
-      res.json({ user: publicUser(user) });
-    } catch (error) {
-      console.error('Account lookup failed:', error);
-      res.status(500).json({ error: 'Could not load your account. Please try again.' });
-    }
+  router.get('/me', requireAccount(repository, tokenSecret), (_req, res) => {
+    res.json({ user: res.locals.user });
   });
 
   return router;

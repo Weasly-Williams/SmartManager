@@ -20,7 +20,7 @@ Create an intuitive task manager, practice collaborative software development, a
 
 ## Tech stack and folders
 
-- **Mobile:** React Native 0.86, React 19.2, Expo SDK 57, TypeScript.
+- **Mobile:** React Native 0.88, React 19.3, Expo SDK 58, TypeScript.
 - **API:** Express 5, TypeScript, Node.js 24 LTS.
 - **Database:** MySQL 8.4 LTS; `mysql2` connects the backend to MySQL.
 - **Package manager:** npm workspaces with one root `package-lock.json`.
@@ -60,14 +60,14 @@ Skip Docker commands if using native MySQL. React, React Native, Expo, Express, 
 
 ## 2. Choose a device
 
-| Device | Install / setup | How to launch | API address in frontend/.env |
+| Device | Install / setup | How to launch | Default API address |
 | --- | --- | --- | --- |
-| Physical Android phone | Install **Expo Go** from Google Play; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, then scan the QR code using Expo Go | `http://YOUR_COMPUTER_LAN_IP:3000` |
-| Physical iPhone/iPad | Install **Expo Go** from the App Store; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, scan the QR with Camera, and open in Expo Go | `http://YOUR_COMPUTER_LAN_IP:3000` |
-| Android emulator (Windows/macOS/Linux) | Install [Android Studio](https://docs.expo.dev/workflow/android-studio-emulator/), its SDK/platform tools and an emulator system image; create and start a virtual device in Device Manager | Run `npm run android` or press `a` in the Expo terminal | `http://10.0.2.2:3000` |
+| Physical Android phone | Install **Expo Go** from Google Play; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, then scan the QR code using Expo Go | Expo LAN host on port 3000 |
+| Physical iPhone/iPad | Install **Expo Go** from the App Store; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, scan the QR with Camera, and open in Expo Go | Expo LAN host on port 3000 |
+| Android emulator (Windows/macOS/Linux) | Install [Android Studio](https://docs.expo.dev/workflow/android-studio-emulator/), its SDK/platform tools and an emulator system image; create and start a virtual device in Device Manager | Run `npm run android` or press `a` in the Expo terminal | Expo host on port 3000 (Android host alias for loopback) |
 | iOS Simulator (macOS only) | Install [Xcode and an iOS Simulator runtime](https://docs.expo.dev/workflow/ios-simulator/), launch Xcode once and finish its setup | Run `npm run ios` or press `i` in the Expo terminal | `http://localhost:3000` |
 
-A physical phone with Expo Go is the easiest starting option and does not need Android Studio or Xcode. Windows/Linux cannot run Apple's iOS Simulator; use a physical iPhone or Android instead. Expo Go must support this project's SDK 57. If it reports a version mismatch, use the device-specific instructions at [Expo Go downloads](https://expo.dev/go) and [Expo's mismatch guide](https://docs.expo.dev/troubleshooting/expo-go-version-mismatch/). Availability varies by device and SDK; do not independently upgrade React Native to fix it. Custom native libraries may later require a [development build](https://docs.expo.dev/develop/development-builds/introduction/).
+A physical phone with Expo Go is the easiest starting option and does not need Android Studio or Xcode. Windows/Linux cannot run Apple's iOS Simulator; use a physical iPhone or Android instead. Expo Go must support this project's SDK 58. If it reports a version mismatch, use the device-specific instructions at [Expo Go downloads](https://expo.dev/go) and [Expo's mismatch guide](https://docs.expo.dev/troubleshooting/expo-go-version-mismatch/). Availability varies by device and SDK; do not independently upgrade React Native to fix it. Custom native libraries may later require a [development build](https://docs.expo.dev/develop/development-builds/introduction/).
 
 ## 3. Clone and install project packages
 
@@ -103,9 +103,10 @@ cp frontend/.env.example frontend/.env
 
 - Root `.env` controls Docker's database/user/password/host port. The example passwords are for local development; change them together with the backend settings.
 - `backend/.env`: `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_PORT` must match the database. The backend runs on port 3000 and binds to `0.0.0.0` so a phone can connect. `DB_HOST=127.0.0.1` is correct because the backend runs on your computer.
-- `frontend/.env`: set `EXPO_PUBLIC_API_URL` using the device table. For example, `EXPO_PUBLIC_API_URL=http://192.168.1.42:3000`. No `/api` suffix is needed. Find your active Wi-Fi IPv4 address with `ipconfig` on Windows, network settings on any OS, or `ip addr` on Linux. `localhost` on a physical phone means the phone itself.
+- `frontend/.env`: leave `EXPO_PUBLIC_API_URL` blank to use the Expo development host on port 3000. Set a full URL without an `/api` suffix for a shared backend, an Expo tunnel, or a custom API port. Restart Expo after changing the setting.
 - `EXPO_PUBLIC_*` values are visible in the app bundle. Never store passwords or API secrets there. Local `.env` files are ignored by Git.
 - Restart the backend or Expo after changing its environment file.
+- For local web development, open Expo and the API using the same hostname or LAN IP. For a web app hosted on a different origin, set the backend's `CORS_ORIGIN` to the web app's origin.
 
 ## 5. Start MySQL (choose one option)
 
@@ -163,6 +164,8 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
+For web development on this laptop, use `npm run dev:web` and open [localhost:8081](http://localhost:8081). This works without a local Wi-Fi connection while the API and MySQL run on the same machine. The AI Assistant needs internet access from the backend.
+
 Scan the QR code on your phone, or press `a` / `i` for your configured emulator/simulator. Press `r` to reload. Guest access works without the backend; account registration and login require the API and MySQL to be running. Keep both terminals running while developing. Use `Ctrl+C` in each terminal to stop it.
 
 ### Authentication
@@ -175,7 +178,7 @@ Set `AUTH_TOKEN_SECRET` in `backend/.env` to a private random value before using
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-In development, the API can start without this setting but the generated session-signing key changes whenever the backend restarts. Production startup requires `AUTH_TOKEN_SECRET`. Deploy the API over HTTPS and keep the secret only on the backend; never put it in `frontend/.env`.
+In development, the API can start without this setting but the generated session-signing key changes whenever the backend restarts. Production startup requires an `AUTH_TOKEN_SECRET` of at least 32 characters. Deploy the API over HTTPS and keep the secret only on the backend; never put it in `frontend/.env`.
 
 Check the backend separately in a browser:
 
@@ -247,64 +250,44 @@ Commit root `package-lock.json` when dependencies change. No global Express, Typ
 - **PowerShell blocks npm.ps1:** use `npm.cmd` and `npx.cmd` for the same commands, or use Command Prompt.
 - **Expo dependency mismatch:** from `frontend`, run `npx expo install --check` and `npx expo-doctor`; use `npx expo install --fix` if compatibility changes are needed and review the resulting lockfile.
 
-## Initial setup verification notes
-
-Node/npm dependencies are installed and local `.env` files have been created on the setup computer. New clones must still follow the steps above. TypeScript checks, frontend lint, the backend build, Android/iOS bundle exports, and all 21 Expo Doctor checks passed. The API health endpoint returns 200 and the database endpoint returns 503 when MySQL is offline.
-
-MySQL startup on the setup computer is currently blocked by an existing Docker Desktop startup error: its Inference manager cannot access the `dockerInference` socket. The Compose configuration is provided, but the MySQL image/container could not be installed or started while Docker's engine is unavailable. Resolve Docker Desktop startup (see [Docker troubleshooting](https://docs.docker.com/desktop/troubleshoot/overview/)) and rerun `npm run db:up`, or use the native MySQL option above. A successful database connection and a physical-device run remain to be verified.
-
-The initial npm audit reports 10 moderate findings in Expo's transitive `xcode` / `uuid` tooling chain. Its proposed forced remediation downgrades Expo to SDK 46; do not apply `npm audit fix --force` blindly. Recheck with `npm audit` when upgrading Expo.
-
 ## Branch strategy
 
 The main branch holds stable work; avoid direct commits to main. Create feature branches, collaborate on the same branch when working on the same feature, and review and test changes before merging. Delete merged feature branches when no longer needed.
 
 ## Official references
 
-- [Expo project setup](https://docs.expo.dev/get-started/create-a-project/) and [SDK 57 compatibility](https://docs.expo.dev/versions/v57.0.0/)
+- [Expo project setup](https://docs.expo.dev/get-started/create-a-project/) and [SDK 58 compatibility](https://docs.expo.dev/versions/v58.0.0/)
 - [Expo device setup](https://docs.expo.dev/get-started/set-up-your-environment/)
 - [Express installation](https://expressjs.com/en/starter/installing/)
 - [Official MySQL Docker image](https://hub.docker.com/_/mysql)
 
-## Running Unit Tests
+## Team test and security coverage
 
-GitHub Actions runs both suites, TypeScript checks, and frontend lint on main and Assistant branch pushes and on pull requests into main. The Render deployment runs only after the checks pass on a push to main.
+Run `npm ci` and `npm test` from the repository root. HTTP tests start a loopback server and use mock accounts and provider responses, so they need no cloud credentials or MySQL.
 
-Install dependencies from the repository root with `npm ci`. Tests use Jest and mocked AI/repository interfaces: no API keys, live model calls, MySQL, Docker, `.env` files, or running servers are required.
+| Feature owner | Command | Security control and regression coverage |
+| --- | --- | --- |
+| AI Assistant | `npm run test:ai` | Hosted generation requires an active signed-in account ([CWE-306](https://cwe.mitre.org/data/definitions/306.html)). Tests verify rejected requests never call OpenAI. Model output is validated before proposals reach the client ([CWE-20](https://cwe.mitre.org/data/definitions/20.html)). |
+| Frontend | `npm run test:ui` | Hosted API URLs require HTTPS to protect data in transit ([CWE-319](https://cwe.mitre.org/data/definitions/319.html)). Tests cover LAN and loopback resolution, insecure URLs, per-account storage scopes, scheduling, and approval of AI proposals. |
+| Authentication | `npm run test:auth` | Passwords use per-account salts and scrypt ([CWE-916](https://cwe.mitre.org/data/definitions/916.html)). Tests exercise forged, expired, and deleted-account sessions ([CWE-347](https://cwe.mitre.org/data/definitions/347.html)) and throttled password checks ([CWE-307](https://cwe.mitre.org/data/definitions/307.html)). Limits are per API instance and reset on restart. |
+| Notifications | `npm run test:notifications` | Validate reminder offsets and calendar times before scheduling ([CWE-20](https://cwe.mitre.org/data/definitions/20.html)). Tests cover invalid offsets and dates, inactive tasks, scheduling changes, and daylight-saving boundaries. Native permission and delivery still need a device smoke test. |
 
-```sh
-# Backend and frontend regression tests
-npm test
-# Assistant-specific tests (prototype plus current OpenAI route)
-npm run test:ai
-# Check backend TypeScript and compile
-npm run typecheck --workspace backend
-npm run build:backend
-```
+The OpenAI key is a backend secret ([CWE-798](https://cwe.mitre.org/data/definitions/798.html)). CI checks tracked files for common OpenAI credential patterns without printing matching lines. The older AI prototype still has seven explicitly skipped tests. The current Assistant HTTP route has its own regression tests.
 
-The earlier AI assistant prototype is in `backend/src/aiAssistant.ts`; its tests are in `backend/src/aiAssistant.test.ts`. That prototype is not connected to an Express route, a real AI provider, authentication, or MySQL yet. Future adapters must obtain user identity from authenticated server context and enforce ownership in the database update itself. Advice mode is an explicit application input, not inferred from prompt wording. Schedule timestamps are UTC epoch milliseconds; natural-language date interpretation is not implemented.
+## Shared demo and CI/CD
 
-The five implemented test cases prioritize protecting user data and preventing unintended writes:
+For a demo across different networks, give the professor a public HTTPS web URL backed by a public HTTPS API. A local QR code depends on the phone being able to reach the development laptop. Some campus and guest networks isolate devices.
 
-1. User authorization: another user's tasks are withheld from the model and cannot be changed.
-2. AI response validation: malformed output, unsupported actions, and invented IDs are rejected.
-3. Advice-only requests: no changes are saved, even if the model proposes a scheduling action.
-4. Invalid changes: invalid dates, nonexistent tasks, and zero/negative durations are rejected.
-5. Valid changes: only the selected task's schedule is updated, using the authenticated user's ID.
+1. Configure the shared backend with `NODE_ENV=production`, a private `AUTH_TOKEN_SECRET` of at least 32 characters, the MySQL connection settings, and `OPENAI_API_KEY`. Run `npm run build:backend` and then `npm run start:backend`. Set `CORS_ORIGIN` to the exact web app origin, such as `https://smart-manager.example.org`.
+2. Set `EXPO_PUBLIC_API_URL` to the shared **HTTPS** API URL before exporting the frontend with `npm exec --workspace frontend -- expo export --platform web`. Serve `frontend/dist` on a static HTTPS host. The URL is public and contains no credential. Teammates and the professor register or sign in through the app to use the hosted Assistant.
+3. GitHub Actions runs the four named feature checks plus backend scheduling, type checking, lint, backend build, and web export on Linux, Windows, and macOS. It runs on branch pushes and pull requests targeting `main`. Set the public HTTPS API URL in the GitHub repository variable `DEMO_API_URL` to produce a `smart-manager-web` artifact on main pushes. After every matrix job succeeds, the workflow calls the backend Render deploy hook if `RENDER_DEPLOY_HOOK_URL` is configured. Publish the web artifact on your static host.
 
-Each case uses fresh mocked dependencies and fixed dates. The seven remaining cases are named `test.skip` functions containing `// ToDo`: prompt validation, schedule generation, conflicts, priority ordering, ambiguous requests, failure handling, and time zones. Jest reports these as skipped, not passed; these behaviors are not implemented by this service yet. Existing task sorter/conflict tests are separate from these future assistant scenarios.
-
-For the code review assignment, the reviewer should check out the submitted branch/commit, run `npm ci` followed by `npm run test:ai`, and capture the command, named results, and final summary. Include the actual branch/commit repository URL in Code Review Form-2. The reviewer must separately complete the form, capture its summary, and prepare the required PDF with identifying information and the course's filename convention. Terminal test output alone does not complete the review artifact.
-
-Update this README as application features, database tables, and deployment requirements are added.
-
-
-### Schedule Assistant (local prototype)
+### Schedule Assistant
 
 1. In **backend/.env**, set `OPENAI_API_KEY`. Optionally set `OPENAI_MODEL` (default: `gpt-6-luna`). Keep the OpenAI key in the backend environment.
-2. Run `npm run dev --workspace backend` from the repository root. Set `EXPO_PUBLIC_API_URL` in **frontend/.env** to the server address. For a physical phone on a trusted private Wi-Fi network, use your PC’s LAN IP and backend port (for example, `http://192.168.1.20:3000`). Restart Expo if you change its environment.
-3. Open **Assistant** in the app. Anyone who can reach the backend can call the Assistant endpoints. The server applies a shared request limit.
+2. Run `npm run dev --workspace backend` from the repository root. For local development, the Expo app uses the development host on port 3000. For a shared backend, set `EXPO_PUBLIC_API_URL` in **frontend/.env** to its URL and restart Expo.
+3. Open **Assistant** in the app. Local development supports guest AI. On the shared production backend, sign in with a regular app account. The server applies a shared request limit.
 
-The Assistant shares only the visible planning window (seven upcoming days), sleep times, and up to eight recent chat turns with OpenAI. Responses are requested with storage disabled. It can offer empathetic planning support, not clinical care. It cannot execute actions or access the database. Schedule changes are validated and only written to local storage after **Apply changes**. High-priority and completed tasks are protected from Assistant changes. Mark optional tasks **Low** on creation to allow archive suggestions; archived tasks can be restored from List on their original day.
+The Assistant shares only the visible planning window (seven upcoming days), sleep times, and up to eight recent chat turns with OpenAI. Responses are requested with storage disabled. It can offer empathetic planning support, not clinical care. The model cannot execute actions or read the account database. Schedule changes are validated and only written to local storage after **Apply changes**. High-priority and completed tasks are protected from Assistant changes. Mark optional tasks **Low** on creation to allow archive suggestions; archived tasks can be restored from List on their original day.
 
 The `GET /api/assistant/health` checks access to the configured OpenAI model (cached for 30 seconds); it doesn't generate a response. Backend unit tests use a fake OpenAI provider. To verify live generation after adding a key, send a message from the Assistant tab with a test schedule.

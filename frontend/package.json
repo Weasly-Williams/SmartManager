@@ -5,6 +5,7 @@
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.1.1",
+    "expo-constants": "~58.0.16",
     "expo-notifications": "~58.1.11",
     "expo-secure-store": "~58.0.3",
     "expo-status-bar": "~58.0.5",
@@ -26,7 +27,9 @@
     "ios": "expo start --ios",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "test": "node --import tsx --test scripts/schedule.test.mjs scripts/carryover.test.mjs scripts/routineStorage.test.mjs scripts/themePreferences.test.mjs scripts/notificationService.test.mjs"
+    "test": "node --import tsx --test scripts/*.test.mjs",
+    "test:ui": "node --import tsx --test scripts/apiUrl.test.mjs scripts/schedule.test.mjs scripts/carryover.test.mjs scripts/routineStorage.test.mjs scripts/themePreferences.test.mjs",
+    "test:notifications": "node --import tsx --test scripts/notificationService.test.mjs"
   },
   "private": true
 }
