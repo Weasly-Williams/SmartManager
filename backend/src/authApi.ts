@@ -3,7 +3,9 @@ import { promisify } from 'node:util';
 import { Router } from 'express';
 
 const scrypt = promisify(nodeScrypt);
+// Sessions are short-lived bearer credentials; the client must sign in again after seven days.
 const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7;
+// Only known connection/availability failures are reported as a recoverable database outage.
 const DATABASE_UNAVAILABLE_CODES = new Set([
   'ECONNREFUSED',
   'ETIMEDOUT',
@@ -20,13 +22,22 @@ export interface AuthUserRecord {
   id: string;
   name: string;
   email: string;
+  /** Per-account random salt stored alongside the derived password hash. */
   passwordSalt: string;
+  /** Scrypt-derived password verifier; the original password is never persisted. */
   passwordHash: string;
 }
 
+/**
+ * Persistence boundary for authentication. Routes depend on this interface
+ * rather than MySQL directly, which keeps HTTP behavior independently testable.
+ */
 export interface AuthRepository {
+  /** Find an account by its normalized email address. */
   findByEmail(email: string): Promise<AuthUserRecord | null>;
+  /** Load an account for a verified session subject. */
   findById(id: string): Promise<AuthUserRecord | null>;
+  /** Persist an account with an already-generated salt and password hash. */
   createUser(input: {
     name: string;
     email: string;
@@ -50,6 +61,7 @@ function isDatabaseUnavailable(error: unknown): boolean {
   return DATABASE_UNAVAILABLE_CODES.has(error.code);
 }
 
+/** Applies basic email syntax and length checks; it is not full RFC mailbox validation. */
 function validEmail(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 254 &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -60,7 +72,10 @@ function publicUser(user: AuthUserRecord): PublicUser {
   return { id: user.id, name: user.name, email: user.email };
 }
 
-// A per-user random salt makes identical passwords produce different stored hashes.
+/**
+ * Derive a fixed-size password verifier using scrypt. Registration supplies a
+ * fresh random salt for each account, so equal passwords do not yield equal hashes.
+ */
 async function passwordHash(password: string, salt: string): Promise<string> {
   const hash = await scrypt(password, salt, 64) as Buffer;
   return hash.toString('hex');
@@ -69,11 +84,14 @@ async function passwordHash(password: string, salt: string): Promise<string> {
 async function checkPassword(password: string, salt: string, expected: string): Promise<boolean> {
   const actual = Buffer.from(await passwordHash(password, salt), 'hex');
   const stored = Buffer.from(expected, 'hex');
-  // Compare fixed-length hashes in constant time to avoid leaking hash bytes through timing.
+  // timingSafeEqual requires equal-length buffers; compare only after checking that condition.
   return actual.length === stored.length && timingSafeEqual(actual, stored);
 }
 
-// The signed payload contains only a user ID and expiry; the server secret prevents tampering.
+/**
+ * Create a URL-safe token containing only a user ID and expiry. HMAC-SHA256
+ * binds the encoded payload to the server secret so clients cannot edit claims.
+ */
 function createToken(userId: string, secret: string, now: number) {
   const expiresAtSeconds = Math.floor(now / 1000) + SESSION_DURATION_SECONDS;
   const payload = Buffer.from(JSON.stringify({ sub: userId, exp: expiresAtSeconds })).toString('base64url');
@@ -89,7 +107,7 @@ function verifyToken(token: string, secret: string, now: number): string | null 
   if (!payload || !signature || extra !== undefined) return null;
   const expected = createHmac('sha256', secret).update(payload).digest();
   const actual = Buffer.from(signature, 'base64url');
-  // Verify the signature before trusting any decoded claim.
+  // Authenticate the encoded payload before decoding or trusting its claims.
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
   try {
     const data: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
@@ -102,6 +120,7 @@ function verifyToken(token: string, secret: string, now: number): string | null 
 }
 
 function bearerToken(header: string | undefined): string | null {
+  // Require the standard scheme and reject an empty credential.
   if (!header?.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
   return token || null;
@@ -112,9 +131,13 @@ function authResponse(user: AuthUserRecord, secret: string) {
 }
 
 export function createAuthRouter(repository: AuthRepository, tokenSecret: string): Router {
-  // Inject persistence and signing configuration so the same routes can be tested without MySQL.
+  /**
+   * Inject persistence and signing configuration so the HTTP routes can be
+   * exercised with a fake repository, without requiring a live database.
+   */
   const router = Router();
 
+  // Validate and normalize user input before persistence; never return stored credentials.
   router.post('/register', async (req, res) => {
     const body: unknown = req.body;
     if (!isObject(body) || typeof body.name !== 'string' || !body.name.trim() ||
@@ -148,6 +171,7 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
     }
   });
 
+  // Use the same generic 401 response for unknown accounts and wrong passwords.
   router.post('/login', async (req, res) => {
     const body: unknown = req.body;
     if (!isObject(body) || !validEmail(body.email) ||
@@ -176,6 +200,7 @@ export function createAuthRouter(repository: AuthRepository, tokenSecret: string
     }
   });
 
+  // A valid signature and unexpired token are not enough if the account was deleted.
   router.get('/me', async (req, res) => {
     const token = bearerToken(req.get('authorization'));
     const userId = token ? verifyToken(token, tokenSecret, Date.now()) : null;

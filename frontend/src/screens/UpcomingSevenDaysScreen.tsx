@@ -48,6 +48,7 @@ import {
   formatSelectedDayHeading,
   fromTimeParts,
   getUpcomingDays,
+  hasTimeConflict,
   normalizeNoon,
   sameDay,
   sortDayTasks,
@@ -300,6 +301,14 @@ async function handleUndoAssistant() {
   const timeValidationError = validateTimeRange(startResult.value, endResult.value);
   if (timeValidationError) {
     setFormError(timeValidationError);
+    return;
+  }
+  if (hasTimeConflict(routinesRef.current, {
+    date: selectedKey,
+    timeStart: startResult.value,
+    timeEnd: endResult.value,
+  })) {
+    setFormError('Unable to create task due to time conflict');
     return;
   }
   if (hasTime && reminderInput.trim() !== '') {
