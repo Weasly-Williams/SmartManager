@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 
 export const ASSISTANT_RULES = [
   'You are Smart Manager, a schedule and task-planning assistant. Politely decline unrelated requests.',
@@ -34,7 +34,7 @@ type Change = {
   action: 'move' | 'archive'; id: string; date: string | null; start: string | null; end: string | null; reason: string;
 };
 type Plan = { message: string; changes: Change[] };
-type Config = { apiKey?: string; model?: string };
+type Config = { apiKey?: string; model?: string; requireSession?: RequestHandler };
 type Requester = typeof fetch;
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -224,6 +224,8 @@ export function createAssistantRouter(config: Config, request: Requester = fetch
     }
     next();
   });
+  if (config.requireSession) router.post(['/chat', '/carryover-order'], config.requireSession);
+
   router.get('/health', async (_req, res) => {
     const now = Date.now();
     if (now - lastProbe >= 30000 || !lastProbe) {

@@ -10,10 +10,11 @@ import { dateKey, formatMinutes24, formatTimeRange } from '../utils/schedule';
 
 type Turn = { role: 'user' | 'assistant'; text: string };
 
-export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
+export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo, accountToken }: {
   tasks: readonly RoutineTask[]; firstDay: string; lastDay: string;
   onApply: (proposal: Proposal) => Promise<void>;
   onUndo?: () => Promise<void>;
+  accountToken?: string;
 }) {
   const styles = useThemeStyles(createStyles);
   const [showPrivacy, setShowPrivacy] = useState(false);
@@ -33,7 +34,10 @@ export function AssistantChat({ tasks, firstDay, lastDay, onApply, onUndo }: {
     try {
       const response = await fetch(API_URL + '/api/assistant/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accountToken && API_URL?.startsWith('https:') ? { Authorization: `Bearer ${accountToken}` } : {}),
+        },
         body: JSON.stringify(body), signal: controller.signal,
       }).catch((error: unknown) => {
         if (controller.signal.aborted) throw new Error('The Assistant took too long. Your message is still here; tap Send to try again.');

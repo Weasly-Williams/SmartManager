@@ -10,7 +10,7 @@ export function computeReminderDate(
   timeStart: string,
   reminderOffset: number
 ): Date | null {
-  if (!dateStr || !timeStart || !isValidReminderOffset(reminderOffset)) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !timeStart || !isValidReminderOffset(reminderOffset)) {
     return null;
   }
 
@@ -26,9 +26,11 @@ export function computeReminderDate(
 
   const hours = Math.floor(startMinutes / 60);
   const minutes = startMinutes % 60;
-  const triggerDate = new Date(year, month - 1, day, hours, minutes - reminderOffset, 0, 0);
+  const startsAt = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (startsAt.getFullYear() !== year || startsAt.getMonth() !== month - 1 || startsAt.getDate() !== day ||
+    startsAt.getHours() !== hours || startsAt.getMinutes() !== minutes) return null;
 
-  return Number.isFinite(triggerDate.getTime()) ? triggerDate : null;
+  return new Date(startsAt.getTime() - reminderOffset * 60000);
 }
 
 export function isReminderEligible(

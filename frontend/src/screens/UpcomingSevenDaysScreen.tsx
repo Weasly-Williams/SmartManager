@@ -83,6 +83,7 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
   const { colors } = useTheme();
   const styles = useThemeStyles(createStyles);
   const routineScope = routineStorageScopeFor(session);
+  const accountToken = session.kind === 'account' ? session.token : undefined;
   const [today, setToday] = useState<Date>(() => normalizeNoon(new Date()));
   const [requestedDate, setSelectedDate] = useState<Date>(() => normalizeNoon(new Date()));
   const [reviewedDay, setReviewedDay] = useState<string | null>();
@@ -213,7 +214,7 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
     try {
       const [{ sleep }, preferredOrder] = await Promise.all([
         loadCalendarPreferences(),
-        getCarryoverOrder(picked.filter((task) => task.timeStart), API_URL),
+        getCarryoverOrder(picked.filter((task) => task.timeStart), API_URL, fetch, accountToken),
       ]);
       const now = new Date();
       if (dateKey(now) !== todayKey) {
@@ -348,7 +349,7 @@ async function handleUndoAssistant() {
   persistNextRoutines((current) => [...current, newTask]);
   closeAddTask();
   setFeedback({
-    text: newTask.notificationId ? 'Task and reminder added.' : 'Task added.',
+    text: `Task added.${reminderStatus}`,
     isError: false,
   });
 }
@@ -606,7 +607,7 @@ function handleDeleteTask(id: string) {
         </View>}
         {hasOpenedAssistant && (
           <View style={[styles.flex, viewMode !== 'assistant' && styles.hidden]}>
-            <AssistantChat tasks={activeRoutines} firstDay={assistantStart} lastDay={assistantEnd} onApply={applyAssistantProposal} onUndo={lastAssistantUndo ? handleUndoAssistant : undefined} />
+            <AssistantChat tasks={activeRoutines} firstDay={assistantStart} lastDay={assistantEnd} accountToken={accountToken} onApply={applyAssistantProposal} onUndo={lastAssistantUndo ? handleUndoAssistant : undefined} />
           </View>
         )}
         <View style={[styles.flex, viewMode !== 'account' && styles.hidden]}>

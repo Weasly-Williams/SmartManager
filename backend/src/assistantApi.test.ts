@@ -2,6 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import express from 'express';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { createHmac } from 'node:crypto';
+import { requireAccount } from './authApi.js';
 import { ASSISTANT_RULES, createAssistantRouter, parsePlanInput, validatePlan } from './assistantApi.js';
 
 const day = '2026-12-06';
@@ -78,6 +80,36 @@ const goodResponse = (value: unknown) => Response.json({
 const chat = (url: string, body: unknown = base) => fetch(url + '/chat', { method: 'POST', headers, body: JSON.stringify(body) });
 
 describe('assistant HTTP, mocked upstream', () => {
+  test('hosted generation requires an active app account before calling OpenAI', async () => {
+    const secret = 'test-signing-secret';
+    const requireSession = requireAccount({
+      findById: async (id) => id === '1' ? {
+        id, name: 'Taylor', email: 'taylor@example.com', passwordSalt: '', passwordHash: '',
+      } : null,
+      findByEmail: async () => null,
+      createUser: async () => { throw new Error('Unexpected registration'); },
+    }, secret);
+    const tokenFor = (id: string) => {
+      const claims = Buffer.from(JSON.stringify({ sub: id, exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url');
+      return `${claims}.${createHmac('sha256', secret).update(claims).digest('base64url')}`;
+    };
+    let upstreamCalls = 0;
+    await withApi(async (url) => {
+      upstreamCalls++;
+      return String(url).endsWith('/moderations') ? moderation() : goodResponse(plan);
+    }, async (url) => {
+      const send = (path: string, token: string, body: unknown) => fetch(url + path, {
+        method: 'POST', headers: { ...headers, Authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+      });
+      expect((await chat(url)).status).toBe(401);
+      expect((await send('/carryover-order', 'invalid', {})).status).toBe(401);
+      expect((await send('/chat', tokenFor('deleted'), base)).status).toBe(401);
+      expect(upstreamCalls).toBe(0);
+      expect((await send('/chat', tokenFor('1'), base)).status).toBe(200);
+      expect(upstreamCalls).toBe(2);
+    }, { apiKey: 'fake-key', requireSession });
+  });
+
   test('checks and caches model health without client credentials', async () => {
     let called = 0;
     await withApi(async (url, init) => {

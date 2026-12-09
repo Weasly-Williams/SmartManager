@@ -84,6 +84,17 @@ test('invalid AI order and a network error both fall back to local ordering', as
   assert.deepEqual(await getCarryoverOrder(selected, 'http://test.invalid', async () => { throw new Error('offline'); }), []);
 });
 
+test('carryover sends an account token only to an HTTPS backend', async () => {
+  const selected = [task('a'), task('b')];
+  for (const [url, expected] of [['https://test.invalid', 'Bearer test-token'], ['http://localhost:3000', null]]) {
+    const request = async (_url, init) => {
+      assert.equal(new Headers(init.headers).get('Authorization'), expected);
+      return Response.json({ order: [0, 1] });
+    };
+    assert.deepEqual(await getCarryoverOrder(selected, url, request, 'test-token'), ['a', 'b']);
+  }
+});
+
 test('a single timed leftover or an unset URL does not call the provider', async () => {
   let calls = 0;
   const request = async () => { calls++; return Response.json({ order: [] }); };
