@@ -1,5 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
-import { isIPv4 } from 'node:net';
 import { Router } from 'express';
 
 export const ASSISTANT_RULES = [
@@ -36,7 +34,7 @@ type Change = {
   action: 'move' | 'archive'; id: string; date: string | null; start: string | null; end: string | null; reason: string;
 };
 type Plan = { message: string; changes: Change[] };
-type Config = { apiKey?: string; accessToken?: string; model?: string; localDevices?: string; production?: boolean };
+type Config = { apiKey?: string; model?: string };
 type Requester = typeof fetch;
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -203,25 +201,9 @@ function reviewablePlan(data: unknown, input: PlanInput): Plan | null {
   return best;
 }
 
-function authorized(header: string | undefined, token: string) {
-  if (!header?.startsWith('Bearer ')) return false;
-  const a = Buffer.from(header.slice(7)), b = Buffer.from(token);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-function localIp(address: string | undefined) {
-  const ip = address?.replace(/^::ffff:/i, '');
-  if (ip === '::1') return ip;
-  if (!ip || !isIPv4(ip)) return undefined;
-  const [a, b] = ip.split('.').map(Number);
-  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) ? ip : undefined;
-}
-
 export function createAssistantRouter(config: Config, request: Requester = fetch) {
   const router = Router();
   const key = config.apiKey?.trim();
-  const token = config.accessToken?.trim();
-  const allowedDevices = new Set(config.production ? [] : (config.localDevices ?? '').split(',').map((entry) => localIp(entry.trim())).filter(Boolean));
   const model = config.model?.trim() || 'gpt-6-luna';
   const base = 'https://api.openai.com/v1/';
   const headers = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
@@ -236,18 +218,9 @@ export function createAssistantRouter(config: Config, request: Requester = fetch
 
   router.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    next();
-  });
-  router.use((req, res, next) => {
-    const hasToken = !!token && token.length >= 24;
-    if (!key || (!hasToken && !allowedDevices.size)) {
-      res.status(503).json({ error: 'Assistant is not configured on this server.' }); return;
-    }
-    const directIp = localIp(req.socket.remoteAddress);
-    const forwarded = req.get('forwarded') || req.get('x-forwarded-for') || req.get('x-forwarded-host') || req.get('x-real-ip');
-    const isAllowedDevice = !!directIp && !forwarded && allowedDevices.has(directIp);
-    if (!isAllowedDevice && !(hasToken && authorized(req.get('authorization'), token))) {
-      res.status(401).json({ error: 'This device is not enabled for the local Assistant preview.' }); return;
+    if (!key) {
+      res.status(503).json({ error: 'Assistant is not configured on this server.' });
+      return;
     }
     next();
   });

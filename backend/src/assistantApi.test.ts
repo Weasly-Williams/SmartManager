@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { ASSISTANT_RULES, createAssistantRouter, parsePlanInput, validatePlan } from './assistantApi.js';
 
-const token = 'unit-test-token-1234567890';
 const day = '2026-12-06';
 const base = {
   prompt: 'I’m overwhelmed. Could we move reading and archive an optional task?',
@@ -59,7 +58,7 @@ describe('assistant input and schedule policy', () => {
 async function withApi(
   mock: typeof fetch,
   run: (url: string) => Promise<void>,
-  config: { apiKey?: string; accessToken?: string; localDevices?: string; production?: boolean; model?: string } = { apiKey: 'fake-key', accessToken: token }
+  config: Parameters<typeof createAssistantRouter>[0] = { apiKey: 'fake-key' }
 ) {
   const app = express();
   app.use(express.json());
@@ -71,7 +70,7 @@ async function withApi(
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
 }
 
-const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+const headers = { 'Content-Type': 'application/json' };
 const moderation = (intent = false) => Response.json({ results: [{ categories: { 'self-harm/intent': intent, 'self-harm/instructions': false } }] });
 const goodResponse = (value: unknown) => Response.json({
   status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(value) }] }],
@@ -79,7 +78,7 @@ const goodResponse = (value: unknown) => Response.json({
 const chat = (url: string, body: unknown = base) => fetch(url + '/chat', { method: 'POST', headers, body: JSON.stringify(body) });
 
 describe('assistant HTTP, mocked upstream', () => {
-  test('checks model health, caches it, and requires an access code', async () => {
+  test('checks and caches model health without client credentials', async () => {
     let called = 0;
     await withApi(async (url, init) => {
       called++;
@@ -87,25 +86,10 @@ describe('assistant HTTP, mocked upstream', () => {
       expect(init?.method).toBe('GET');
       return Response.json({ id: 'gpt-6-luna' });
     }, async (url) => {
-      expect((await fetch(url + '/health')).status).toBe(401);
-      expect((await fetch(url + '/health', { headers })).status).toBe(200);
-      expect((await fetch(url + '/health', { headers })).status).toBe(200);
+      expect((await fetch(url + '/health')).status).toBe(200);
+      expect((await fetch(url + '/health', { headers: { 'X-Forwarded-For': '203.0.113.1' } })).status).toBe(200);
       expect(called).toBe(1);
     });
-  });
-
-  test('code-free preview allows only explicitly listed direct local devices', async () => {
-    const request: typeof fetch = async () => Response.json({ id: 'gpt-6-luna' });
-    await withApi(request, async (url) => {
-      expect((await fetch(url + '/health')).status).toBe(200);
-      expect((await fetch(url + '/health', { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status).toBe(401);
-    }, { apiKey: 'fake-key', localDevices: '127.0.0.1' });
-    await withApi(request, async (url) => {
-      expect((await fetch(url + '/health')).status).toBe(401);
-    }, { apiKey: 'fake-key', accessToken: token, localDevices: '127.0.0.1', production: true });
-    await withApi(request, async (url) => {
-      expect((await fetch(url + '/health')).status).toBe(401);
-    }, { apiKey: 'fake-key', localDevices: '192.168.0.8' });
   });
 
   test('returns 503 for missing configuration or unavailable provider', async () => {
@@ -206,10 +190,9 @@ describe('assistant HTTP, mocked upstream', () => {
       expect(JSON.parse(body.input)).toEqual(list.tasks.map((task, index) => ({ index, ...task })));
       return goodResponse({ order: ++calls === 1 ? [1, 0] : [1, 1] });
     }, async (url) => {
-      const submit = (body: unknown, auth = headers) => fetch(url + '/carryover-order', {
-        method: 'POST', headers: auth, body: JSON.stringify(body),
+      const submit = (body: unknown) => fetch(url + '/carryover-order', {
+        method: 'POST', headers, body: JSON.stringify(body),
       });
-      expect((await submit(list, { Authorization: 'Bearer invalid', 'Content-Type': 'application/json' })).status).toBe(401);
       expect((await submit({ tasks: [{ title: 'One' }] })).status).toBe(400);
       expect(await (await submit(list)).json()).toEqual({ order: [1, 0] });
       expect((await submit(list)).status).toBe(503);
@@ -228,7 +211,7 @@ describe('assistant HTTP, mocked upstream', () => {
     });
   });
 
-  test('rate limits repeated authenticated valid requests', async () => {
+  test('rate limits repeated valid requests', async () => {
     await withApi(async (url) => String(url).endsWith('/moderations') ? moderation() : goodResponse(plan), async (url) => {
       for (let i = 0; i < 8; i++) expect((await chat(url)).status).toBe(200);
       expect((await chat(url)).status).toBe(429);
@@ -277,7 +260,7 @@ describe('Assistant regression coverage for CI', () => {
       const result = await fetch(url + '/health', { headers });
       expect(result.headers.get('cache-control')).toBe('no-store');
       expect(await result.json()).toEqual({ status: 'ok' });
-    }, { apiKey: 'fake-key', accessToken: token, model: ' custom-model ' });
+    }, { apiKey: 'fake-key', model: ' custom-model ' });
   });
 
   test('fails closed when the moderation response is missing required flags', async () => {
