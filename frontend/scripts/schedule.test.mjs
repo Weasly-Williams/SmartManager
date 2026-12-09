@@ -20,6 +20,7 @@ import {
   formatTimeRange,
   fromTimeParts,
   getUpcomingDays,
+  hasTimeConflict,
   normalizeNoon,
   parseFlexibleTimeInput,
   sanitizeHourSegment,
@@ -71,6 +72,21 @@ describe('7-day upcoming view & half-hour schedule utilities', () => {
     assert.ok(validateTimeRange('', '09:30'));
     assert.ok(validateTimeRange('10:00', '09:30'));
     assert.ok(validateTimeRange('10:00', '10:00'));
+  });
+
+  test('hasTimeConflict blocks overlapping active tasks on the same day', () => {
+    const tasks = [
+      { id: 'existing', date: '2026-12-05', timeStart: '09:00', timeEnd: '10:00', completed: false },
+      { id: 'next-day', date: '2026-12-06', timeStart: '09:00', timeEnd: '10:00', completed: false },
+      { id: 'done', date: '2026-12-05', timeStart: '10:00', timeEnd: '11:00', completed: true },
+      { id: 'archived', date: '2026-12-05', timeStart: '10:00', timeEnd: '11:00', completed: false, archived: true },
+    ];
+
+    assert.equal(hasTimeConflict(tasks, { date: '2026-12-05', timeStart: '09:59', timeEnd: '10:30' }), true);
+    assert.equal(hasTimeConflict(tasks, { date: '2026-12-05', timeStart: '10:00', timeEnd: '10:30' }), false);
+    assert.equal(hasTimeConflict(tasks, { date: '2026-12-05', timeStart: '09:30', timeEnd: '10:00' }), true);
+    assert.equal(hasTimeConflict(tasks, { date: '2026-12-06', timeStart: '10:00', timeEnd: '10:30' }), false);
+    assert.equal(hasTimeConflict(tasks, { date: '2026-12-05', timeStart: '10:30', timeEnd: '' }), false);
   });
 
   test('sortDayTasks and computeReorderedRanks order and swap tasks cleanly', () => {
