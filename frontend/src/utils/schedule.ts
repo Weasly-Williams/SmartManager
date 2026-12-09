@@ -327,6 +327,28 @@ export function validateTimeRange(timeStart: string, timeEnd: string): string | 
   return null;
 }
 
+export function hasTimeConflict(
+  tasks: readonly RoutineTask[],
+  candidate: Pick<RoutineTask, 'date' | 'timeStart' | 'timeEnd'>
+): boolean {
+  const start = parseTimeMinutes(candidate.timeStart);
+  if (start === null) return false;
+  const end = candidate.timeEnd
+    ? parseTimeMinutes(candidate.timeEnd)
+    : start + DEFAULT_TASK_DURATION_MINUTES;
+  if (end === null || end <= start) return false;
+
+  return tasks.some((task) => {
+    if (task.date !== candidate.date || task.completed || task.archived || !task.timeStart) return false;
+    const otherStart = parseTimeMinutes(task.timeStart);
+    if (otherStart === null) return false;
+    const otherEnd = task.timeEnd
+      ? parseTimeMinutes(task.timeEnd)
+      : otherStart + DEFAULT_TASK_DURATION_MINUTES;
+    return otherEnd !== null && otherEnd > otherStart && start < otherEnd && otherStart < end;
+  });
+}
+
 export function rankOf(task: RoutineTask): number {
   if (typeof task.rank === 'number' && Number.isFinite(task.rank)) {
     return task.rank;

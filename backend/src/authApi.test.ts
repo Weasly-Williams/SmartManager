@@ -6,6 +6,8 @@ import type { AuthRepository, AuthUserRecord } from './authApi.js';
 import { createAuthRouter } from './authApi.js';
 
 describe('authentication API', () => {
+  // Keep the tests independent of MySQL while implementing the repository contract,
+  // including the duplicate-account and database-outage errors handled by the routes.
   const users = new Map<string, AuthUserRecord>();
   let databaseUnavailable = false;
   const repository: AuthRepository = {
@@ -31,6 +33,7 @@ describe('authentication API', () => {
     databaseUnavailable = false;
   });
   beforeEach(async () => {
+    // Each test gets a fresh Express listener and router configured with a known test secret.
     const app = express();
     app.use(express.json());
     app.use('/api/auth', createAuthRouter(repository, 'test-secret'));
@@ -46,7 +49,7 @@ describe('authentication API', () => {
     });
   });
 
-  test('registers with a password hash and accepts a signed session', async () => {
+  test('Correct Case: registers securely and accepts the signed session at /me', async () => {
     const register = await fetch(`${baseUrl}/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -63,7 +66,7 @@ describe('authentication API', () => {
     expect(await me.json()).toEqual({ user: { id: '1', name: 'Taylor', email: 'taylor@example.com' } });
   });
 
-  test('rejects short passwords, duplicate email addresses, and incorrect credentials', async () => {
+  test('Incorrect Case: rejects short passwords, duplicate emails, and incorrect credentials', async () => {
     const send = (path: string, password: string) => fetch(`${baseUrl}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -74,6 +77,42 @@ describe('authentication API', () => {
     expect((await send('/register', 'long-enough-password')).status).toBe(409);
     expect((await send('/login', 'incorrect-password')).status).toBe(401);
     expect((await fetch(`${baseUrl}/me`)).status).toBe(401);
+  });
+
+  test('Boundary Condition: accepts the registration field limits and rejects values just over them', async () => {
+    const register = (name: string, email: string, password: string) => fetch(`${baseUrl}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password }),
+    });
+
+    expect((await register('T', 't@example.com', '12345678')).status).toBe(201);
+    const maxLengthEmail = `${'a'.repeat(249)}@b.co`;
+    expect(maxLengthEmail).toHaveLength(254);
+    expect((await register('N'.repeat(80), maxLengthEmail, 'p'.repeat(128))).status).toBe(201);
+
+    expect((await register('N'.repeat(81), 'long-name@example.com', '12345678')).status).toBe(400);
+    expect((await register('T', 'a'.repeat(250) + '@b.co', '12345678')).status).toBe(400);
+    expect((await register('T', 'long-password@example.com', 'p'.repeat(129))).status).toBe(400);
+  });
+
+  test('Edge Case: handles missing or malformed bodies and unknown-account login safely', async () => {
+    const post = (path: string, body: unknown) => fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect((await post('/register', null)).status).toBe(400);
+    expect((await post('/register', { name: ' ', email: 'bad', password: '' })).status).toBe(400);
+    expect((await post('/login', {})).status).toBe(400);
+    const unknownUser = await post('/login', { email: 'nobody@example.com', password: 'a-safe-password' });
+    expect(unknownUser.status).toBe(401);
+    expect(await unknownUser.json()).toEqual({ error: 'Email or password is incorrect.' });
+
+    const malformedToken = await fetch(`${baseUrl}/me`, {
+      headers: { Authorization: 'Bearer not.a.valid.token' },
+    });
+    expect(malformedToken.status).toBe(401);
   });
 
   test('returns an actionable error when the account database is unavailable', async () => {

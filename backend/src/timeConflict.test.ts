@@ -26,6 +26,18 @@ describe('TestTimeConflict', () => {
         ])).toBe(false);
     });
 
+    test('ignores invalid intervals when checking valid tasks', () => {
+        expect(timeConflict([
+            { startTime: 12, endTime: 10 },
+            { startTime: 9, endTime: 11 },
+            { startTime: 10, endTime: 12 },
+        ])).toBe(true);
+        expect(timeConflict([
+            { startTime: Number.NaN, endTime: 11 },
+            { startTime: 10, endTime: Number.POSITIVE_INFINITY },
+        ])).toBe(false);
+    });
+
     // Boundary Conditions
     test('test_tasks_meet_at_endpoint', () => {
         expect(timeConflict([
