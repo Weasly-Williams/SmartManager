@@ -1,3 +1,4 @@
+import { API_URL } from './apiUrl';
 import type { AppSession, AuthUser } from '../storage/authSession';
 
 interface AuthResponse {
@@ -5,8 +6,6 @@ interface AuthResponse {
   expiresAt: string;
   user: AuthUser;
 }
-
-const API_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '');
 
 function isAuthResponse(value: unknown): value is AuthResponse {
   if (!value || typeof value !== 'object') return false;

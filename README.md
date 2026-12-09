@@ -60,11 +60,11 @@ Skip Docker commands if using native MySQL. React, React Native, Expo, Express, 
 
 ## 2. Choose a device
 
-| Device | Install / setup | How to launch | API address in frontend/.env |
+| Device | Install / setup | How to launch | Default API address |
 | --- | --- | --- | --- |
-| Physical Android phone | Install **Expo Go** from Google Play; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, then scan the QR code using Expo Go | `http://YOUR_COMPUTER_LAN_IP:3000` |
-| Physical iPhone/iPad | Install **Expo Go** from the App Store; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, scan the QR with Camera, and open in Expo Go | `http://YOUR_COMPUTER_LAN_IP:3000` |
-| Android emulator (Windows/macOS/Linux) | Install [Android Studio](https://docs.expo.dev/workflow/android-studio-emulator/), its SDK/platform tools and an emulator system image; create and start a virtual device in Device Manager | Run `npm run android` or press `a` in the Expo terminal | `http://10.0.2.2:3000` |
+| Physical Android phone | Install **Expo Go** from Google Play; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, then scan the QR code using Expo Go | Expo LAN host on port 3000 |
+| Physical iPhone/iPad | Install **Expo Go** from the App Store; use the same Wi-Fi as the computer | Run `npm run dev:frontend`, scan the QR with Camera, and open in Expo Go | Expo LAN host on port 3000 |
+| Android emulator (Windows/macOS/Linux) | Install [Android Studio](https://docs.expo.dev/workflow/android-studio-emulator/), its SDK/platform tools and an emulator system image; create and start a virtual device in Device Manager | Run `npm run android` or press `a` in the Expo terminal | Expo host on port 3000 (Android host alias for loopback) |
 | iOS Simulator (macOS only) | Install [Xcode and an iOS Simulator runtime](https://docs.expo.dev/workflow/ios-simulator/), launch Xcode once and finish its setup | Run `npm run ios` or press `i` in the Expo terminal | `http://localhost:3000` |
 
 A physical phone with Expo Go is the easiest starting option and does not need Android Studio or Xcode. Windows/Linux cannot run Apple's iOS Simulator; use a physical iPhone or Android instead. Expo Go must support this project's SDK 57. If it reports a version mismatch, use the device-specific instructions at [Expo Go downloads](https://expo.dev/go) and [Expo's mismatch guide](https://docs.expo.dev/troubleshooting/expo-go-version-mismatch/). Availability varies by device and SDK; do not independently upgrade React Native to fix it. Custom native libraries may later require a [development build](https://docs.expo.dev/develop/development-builds/introduction/).
@@ -103,9 +103,10 @@ cp frontend/.env.example frontend/.env
 
 - Root `.env` controls Docker's database/user/password/host port. The example passwords are for local development; change them together with the backend settings.
 - `backend/.env`: `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_PORT` must match the database. The backend runs on port 3000 and binds to `0.0.0.0` so a phone can connect. `DB_HOST=127.0.0.1` is correct because the backend runs on your computer.
-- `frontend/.env`: set `EXPO_PUBLIC_API_URL` using the device table. For example, `EXPO_PUBLIC_API_URL=http://192.168.1.42:3000`. No `/api` suffix is needed. Find your active Wi-Fi IPv4 address with `ipconfig` on Windows, network settings on any OS, or `ip addr` on Linux. `localhost` on a physical phone means the phone itself.
+- `frontend/.env`: leave `EXPO_PUBLIC_API_URL` blank to use the Expo development host on port 3000. Set a full URL without an `/api` suffix for a shared backend, an Expo tunnel, or a custom API port. Restart Expo after changing the setting.
 - `EXPO_PUBLIC_*` values are visible in the app bundle. Never store passwords or API secrets there. Local `.env` files are ignored by Git.
 - Restart the backend or Expo after changing its environment file.
+- For local web development, open Expo and the API using the same hostname or LAN IP. For a web app hosted on a different origin, set the backend's `CORS_ORIGIN` to the web app's origin.
 
 ## 5. Start MySQL (choose one option)
 
@@ -302,7 +303,7 @@ Update this README as application features, database tables, and deployment requ
 ### Schedule Assistant (local prototype)
 
 1. In **backend/.env**, set `OPENAI_API_KEY`. Optionally set `OPENAI_MODEL` (default: `gpt-6-luna`). Keep the OpenAI key in the backend environment.
-2. Run `npm run dev --workspace backend` from the repository root. Set `EXPO_PUBLIC_API_URL` in **frontend/.env** to the server address. For a physical phone on a trusted private Wi-Fi network, use your PC’s LAN IP and backend port (for example, `http://192.168.1.20:3000`). Restart Expo if you change its environment.
+2. Run `npm run dev --workspace backend` from the repository root. For local development, the Expo app uses the development host on port 3000. For a shared backend, set `EXPO_PUBLIC_API_URL` in **frontend/.env** to its URL and restart Expo.
 3. Open **Assistant** in the app. Anyone who can reach the backend can call the Assistant endpoints. The server applies a shared request limit.
 
 The Assistant shares only the visible planning window (seven upcoming days), sleep times, and up to eight recent chat turns with OpenAI. Responses are requested with storage disabled. It can offer empathetic planning support, not clinical care. It cannot execute actions or access the database. Schedule changes are validated and only written to local storage after **Apply changes**. High-priority and completed tasks are protected from Assistant changes. Mark optional tasks **Low** on creation to allow archive suggestions; archived tasks can be restored from List on their original day.

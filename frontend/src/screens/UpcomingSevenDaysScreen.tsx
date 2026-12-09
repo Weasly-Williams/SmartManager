@@ -22,6 +22,7 @@ import {
 import { AssistantChat } from '../components/AssistantChat';
 import { LeftoverTasksModal } from '../components/LeftoverTasksModal';
 import { loadLeftoverReview, saveLeftoverReview } from '../storage/carryoverStorage';
+import { API_URL } from '../services/apiUrl';
 import { getCarryoverOrder } from '../utils/carryoverOrder';
 import { planCarryover, yesterdayLeftovers } from '../utils/carryover';
 import { prepareAssistantChanges, undoAssistantChanges, type AssistantUndo, type Proposal } from '../utils/assistantChanges';
@@ -211,7 +212,7 @@ export function UpcomingSevenDaysScreen({ session, onSignOut, themeMode, onTheme
     try {
       const [{ sleep }, preferredOrder] = await Promise.all([
         loadCalendarPreferences(),
-        getCarryoverOrder(picked.filter((task) => task.timeStart)),
+        getCarryoverOrder(picked.filter((task) => task.timeStart), API_URL),
       ]);
       const now = new Date();
       if (dateKey(now) !== todayKey) {

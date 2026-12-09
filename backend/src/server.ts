@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import cors from 'cors';
-import express from 'express';
+import express, { type Request } from 'express';
 import { randomBytes } from 'node:crypto';
 import mysql, { type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
 import { createAuthRouter, type AuthRepository, type AuthUserRecord } from './authApi.js';
@@ -20,7 +20,15 @@ const pool = mysql.createPool({
 });
 
 app.disable('x-powered-by');
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:8081' }));
+const configuredOrigin = process.env.CORS_ORIGIN || 'http://localhost:8081';
+app.use(cors<Request>((req, callback) => {
+  const origin = req.get('Origin');
+  const page = origin ? URL.parse(origin) : null;
+  const sameHostDevelopment = process.env.NODE_ENV !== 'production' &&
+    page?.protocol === 'http:' && page.hostname === req.hostname.toLowerCase();
+
+  callback(null, { origin: origin === configuredOrigin || sameHostDevelopment });
+}));
 app.use(express.json({ limit: '1mb' }));
 
 let authSchemaReady: Promise<void> | null = null;

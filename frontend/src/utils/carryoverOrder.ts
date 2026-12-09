@@ -1,9 +1,7 @@
 import type { RoutineTask } from '../types/routine';
 
-const API = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '');
-
 export async function getCarryoverOrder(
-  tasks: readonly RoutineTask[], api = API, request: typeof fetch = fetch,
+  tasks: readonly RoutineTask[], api: string | undefined, request: typeof fetch = fetch,
 ): Promise<string[]> {
   if (!api || tasks.length < 2 || tasks.length > 50) return [];
   const controller = new AbortController();

@@ -2,8 +2,13 @@
   "name": "smart-manager",
   "version": "0.1.0",
   "private": true,
-  "workspaces": ["frontend", "backend"],
-  "engines": { "node": ">=24.14.0 <25" },
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "engines": {
+    "node": ">=24.14.0 <25"
+  },
   "scripts": {
     "test": "npm run test:backend && npm run test:frontend",
     "test:backend": "npm run test --workspace backend -- --runInBand --roots src",
@@ -20,5 +25,9 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:logs": "docker compose logs -f mysql"
+  },
+  "dependencies": {
+    "react-dom": "19.3.0",
+    "react-native-web": "^0.21.4"
   }
 }
